@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuickVoice</title>
+  <style>
+    :root {
+      --card-bg: rgba(18, 21, 29, 0.90);
+      --surface: rgba(30, 36, 50, 0.85);
+      --surface-2: rgba(42, 49, 67, 0.90);
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f1f5fb;
+      --muted: #a2aec4;
+      --accent: #3b82f6;
+      --danger: #ef4444;
+      --success: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      color: var(--text);
+      font-family: "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+      font-size: 12px;
+      overflow: hidden;
+    }
+    .card {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      padding: 8px 10px;
+      gap: 6px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--card-bg);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+      transition: background 0.15s ease;
+    }
+    .dot.recording { background: var(--danger); box-shadow: 0 0 7px rgba(239,68,68,0.85); }
+    .dot.transcribing { background: var(--warn); box-shadow: 0 0 7px rgba(245,158,11,0.75); }
+    .dot.commit { background: var(--success); }
+    .title { font-weight: 700; font-size: 12px; letter-spacing: 0.02em; }
+    .badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .badge.cloud { color: #93c5fd; border-color: rgba(59, 130, 246, 0.45); }
+    .badge.local { color: #86efac; border-color: rgba(34, 197, 94, 0.45); }
+    .header-btns {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .icon-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      border-radius: 5px;
+      padding: 1px 5px;
+      cursor: pointer;
+      font-size: 12px;
+      line-height: 1.2;
+    }
+    .icon-btn:hover { background: var(--surface-2); color: var(--text); }
+
+    .meter-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .meter-track {
+      flex: 1;
+      height: 7px;
+      background: var(--surface);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .meter-bar {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #3b82f6, #22c55e 65%, #ef4444);
+      transition: width 0.06s linear;
+    }
+    .timer {
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      font-size: 11px;
+      min-width: 36px;
+      text-align: right;
+    }
+    .status {
+      font-size: 11px;
+      color: var(--muted);
+      min-height: 15px;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .status.error { color: #fca5a5; }
+    .status.ok { color: #86efac; }
+
+    .result-box {
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .result-box.visible { display: flex; }
+    .result-text {
+      user-select: text;
+      max-height: 44px;
+      overflow-y: auto;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: auto;
+    }
+    button.primary {
+      flex: 1;
+      padding: 5px 10px;
+      border: none;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 12px;
+      line-height: 1.3;
+    }
+    button.primary.recording { background: var(--danger); }
+    button.primary:disabled { opacity: 0.55; cursor: default; }
+    button.secondary {
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-2);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+    button.secondary:hover { background: rgba(56, 66, 90, 0.95); }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      color: var(--muted);
+      line-height: 1.2;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header" id="dragHeader">
+      <div class="title-wrap">
+        <span class="dot" id="stateDot"></span>
+        <span class="title">QuickVoice</span>
+        <span class="badge" id="routeBadge">準備中</span>
+      </div>
+      <div class="header-btns">
+        <button class="icon-btn" id="btnSettings" title="設定">⚙</button>
+        <button class="icon-btn" id="btnHide" title="隠す (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div class="meter-wrap">
+      <div class="meter-track"><div class="meter-bar" id="meterBar"></div></div>
+      <div class="timer" id="timerText">0.0s</div>
+    </div>
+
+    <div class="status" id="statusText">待機中（ホットキーで録音開始）</div>
+
+    <div class="result-box" id="resultBox">
+      <div class="result-text" id="resultText"></div>
+      <div style="display:flex; gap:4px; justify-content:flex-end;">
+        <button class="secondary" id="btnRetryCopy">再コピー</button>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="primary" id="btnToggle">録音開始</button>
+      <button class="secondary" id="btnCancel">キャンセル</button>
+    </div>
+
+    <div class="footer">
+      <span id="costText">今月: ¥0 / ¥500</span>
+      <span id="hotkeyText">Ctrl+Alt+Space</span>
+    </div>
+  </div>
+
+  <script>
+    // 注意: WebView は表示と操作の受付専用。録音・認識・APIキー管理・クリップボードはすべてネイティブホスト側。
+    const stateDot = document.getElementById('stateDot');
+    const routeBadge = document.getElementById('routeBadge');
+    const meterBar = document.getElementById('meterBar');
+    const timerText = document.getElementById('timerText');
+    const statusText = document.getElementById('statusText');
+    const resultBox = document.getElementById('resultBox');
+    const resultText = document.getElementById('resultText');
+    const btnToggle = document.getElementById('btnToggle');
+    const btnCancel = document.getElementById('btnCancel');
+    const btnRetryCopy = document.getElementById('btnRetryCopy');
+    const btnSettings = document.getElementById('btnSettings');
+    const btnHide = document.getElementById('btnHide');
+    const costText = document.getElementById('costText');
+    const hotkeyText = document.getElementById('hotkeyText');
+
+    let isVisible = false;
+    let isRecording = false;
+    let recordStartTime = 0;
+    let maxSeconds = 30;
+    let rafId = null;
+    let latestLevel = 0;
+
+    function postHost(action, payload) {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(JSON.stringify({ action, payload: payload || null }));
+      }
+    }
+
+    function stopAnimations() {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    }
+
+    function renderLoop() {
+      if (!isVisible || !isRecording) {
+        rafId = null;
+        return;
+      }
+      const elapsed = Math.min(maxSeconds, (performance.now() - recordStartTime) / 1000);
+      timerText.textContent = elapsed.toFixed(1) + 's';
+      meterBar.style.width = Math.round(latestLevel * 100) + '%';
+      rafId = requestAnimationFrame(renderLoop);
+    }
+
+    window.qvUpdate = function(msg) {
+      if (!msg) return;
+      if (msg.type === 'visibility') {
+        isVisible = !!msg.visible;
+        if (!isVisible) {
+          stopAnimations();
+          meterBar.style.width = '0%';
+        } else if (isRecording && rafId === null) {
+          rafId = requestAnimationFrame(renderLoop);
+        }
+        return;
+      }
+
+      if (msg.type === 'level') {
+        latestLevel = Math.max(0, Math.min(1, Number(msg.level) || 0));
+        if (isVisible && isRecording && rafId === null) {
+          meterBar.style.width = Math.round(latestLevel * 100) + '%';
+        }
+        return;
+      }
+
+      if (msg.type === 'state') {
+        const st = (msg.state || 'Idle').toLowerCase();
+        stateDot.className = 'dot ' + st;
+        isRecording = (st === 'recording');
+        maxSeconds = msg.maxSeconds || 30;
+
+        if (isRecording) {
+          recordStartTime = performance.now() - (msg.elapsedMs || 0);
+          btnToggle.textContent = '停止 → 認識';
+          btnToggle.classList.add('recording');
+          btnToggle.disabled = false;
+          resultBox.classList.remove('visible');
+          if (isVisible && rafId === null) rafId = requestAnimationFrame(renderLoop);
+        } else {
+          stopAnimations();
+          meterBar.style.width = '0%';
+          btnToggle.classList.remove('recording');
+          if (st === 'transcribing') {
+            btnToggle.textContent = '認識中...';
+            btnToggle.disabled = true;
+          } else {
+            btnToggle.textContent = '録音開始';
+            btnToggle.disabled = false;
+            timerText.textContent = '0.0s';
+          }
+        }
+
+        if (msg.status !== undefined) {
+          statusText.textContent = msg.status;
+          statusText.className = 'status' + (msg.isError ? ' error' : (st === 'commit' ? ' ok' : ''));
+        }
+        if (msg.routeLabel) {
+          routeBadge.textContent = msg.routeLabel;
+          routeBadge.className = 'badge ' + (msg.isLocal ? 'local' : 'cloud');
+        }
+        if (msg.costLabel) costText.textContent = msg.costLabel;
+        if (msg.hotkeyLabel) hotkeyText.textContent = msg.hotkeyLabel;
+
+        if (msg.showRetryCopy && msg.copyText) {
+          resultText.textContent = msg.copyText;
+          resultBox.classList.add('visible');
+        } else if (!msg.keepResultBox) {
+          resultBox.classList.remove('visible');
+        }
+      }
+    };
+
+    btnToggle.addEventListener('click', () => postHost('toggle'));
+    btnCancel.addEventListener('click', () => postHost('cancel'));
+    btnHide.addEventListener('click', () => postHost('hide'));
+    btnSettings.addEventListener('click', () => postHost('openSettings'));
+    btnRetryCopy.addEventListener('click', () => postHost('retryCopy'));
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') postHost('cancel');
+    });
+
+    postHost('ready');
+  </script>
+</body>
+</html>

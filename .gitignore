@@ -1,0 +1,23 @@
+# Build outputs & published binaries
+bin/
+obj/
+publish/
+
+# Model files & downloaded native runtime binaries
+*.bin
+runtime/whisper/
+
+# Personal voice recordings & local secrets
+eval/recordings/
+*.dpapi.json
+secrets*.json
+.env
+.env.*
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

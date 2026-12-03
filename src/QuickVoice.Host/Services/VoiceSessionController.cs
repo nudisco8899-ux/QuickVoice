@@ -1,4 +1,3 @@
-using System.Media;
 using QuickVoice.Core.Audio;
 using QuickVoice.Core.Models;
 using QuickVoice.Core.Services;
@@ -9,9 +8,11 @@ namespace QuickVoice.Host.Services;
 
 public sealed record UiStateSnapshot(
     AppState State,
+    string UiState,
     string StatusMessage,
     bool IsError,
     string RouteLabel,
+    string ShortRouteLabel,
     bool IsLocalRoute,
     string CostLabel,
     string HotkeyLabel,
@@ -37,6 +38,7 @@ public sealed class VoiceSessionController : IDisposable
     private readonly SimpleVad _vad = new();
     private readonly TranscriptGuard _guard = new();
     private readonly LocalRuleTextProcessor _localProcessor = new();
+    private readonly LlmRefineTextProcessor _llmProcessor;
     private readonly WhisperWorkerManager _workerManager;
     private readonly WhisperServerSttEngine _localEngine;
     private readonly BudgetGuard _budgetGuard;
@@ -48,6 +50,7 @@ public sealed class VoiceSessionController : IDisposable
     private AppState _state = AppState.Idle;
     private Guid _activeSessionId = Guid.Empty;
     private CancellationTokenSource? _sessionCts;
+    private CancellationTokenSource? _autoHideCts;
     private bool _sessionCommitted;
     private DateTime _recordingStartedUtc;
     private string? _lastFailedCopyText;
@@ -91,6 +94,7 @@ public sealed class VoiceSessionController : IDisposable
 
         _localEngine = new WhisperServerSttEngine(_workerManager, _httpClient);
         _orchestrator = new HybridSttOrchestrator(CreateConfiguredCloudEngine, _localEngine, _budgetGuard, _guard);
+        _llmProcessor = new LlmRefineTextProcessor(_budgetGuard, GetLlmApiKey, _httpClient);
 
         _budgetGuard.BudgetExceeded += usage =>
         {
@@ -118,6 +122,15 @@ public sealed class VoiceSessionController : IDisposable
         _guard.MinDurationSeconds = Math.Clamp(updated.MinRecordingSeconds, 0.1, 2.0);
         _localProcessor.Enabled = updated.EnableLocalPostProcess;
         _localProcessor.RemoveFillers = updated.RemoveFillers;
+        _llmProcessor.Enabled = updated.EnableLlmRefine;
+        _llmProcessor.LocalOnlyMode = updated.LocalOnlyMode;
+        _llmProcessor.CloudConsentGranted = updated.CloudConsentGranted;
+        _llmProcessor.PreferredProvider = updated.CloudProvider;
+        _llmProcessor.GroqModel = updated.GroqLlmModel;
+        _llmProcessor.OpenAiModel = updated.OpenAiLlmModel;
+        _llmProcessor.BudgetCutoffRatio = Math.Clamp(updated.LlmBudgetCutoffRatio, 0.10, 0.99);
+        _llmProcessor.Timeout = TimeSpan.FromMilliseconds(Math.Clamp(updated.LlmTimeoutMs, 800, 10000));
+        _llmProcessor.UserDictionary = updated.UserDictionary ?? string.Empty;
         _budgetGuard.MonthlyBudgetJpy = updated.MonthlyBudgetJpy;
         _budgetGuard.UsdToJpyRate = updated.UsdToJpyRate;
 
@@ -175,6 +188,7 @@ public sealed class VoiceSessionController : IDisposable
         {
             if (_state != AppState.Idle) return;
 
+            CancelAutoHideUnsafe();
             _capturedForegroundHwnd = foregroundHwnd;
             _lastFailedCopyText = null;
             _sessionCommitted = false;
@@ -193,7 +207,7 @@ public sealed class VoiceSessionController : IDisposable
             _recorder.Start();
             if (_settings.PlayStartSound)
             {
-                try { SystemSounds.Asterisk.Play(); } catch { }
+                SoftFeedbackSound.PlaySoftStartChime();
             }
             ShowWindowRequested?.Invoke();
             EmitState($"録音中...（最大 {_settings.MaxRecordingSeconds} 秒 / 再押下で認識）", isError: false);
@@ -263,8 +277,8 @@ public sealed class VoiceSessionController : IDisposable
                 ClearBuffer(vad.TrimmedPcm16);
                 if (IsSessionValid(sessionId))
                 {
-                    ResetToIdle(sessionId, preDecision.RejectReason ?? "無音のため破棄しました", isError: false);
-                    HideWindowRequested?.Invoke();
+                    ResetToIdle(sessionId, preDecision.RejectReason ?? "音声が検出できませんでした", isError: true, uiStateOverride: "error");
+                    ScheduleAutoHide(1400);
                 }
                 return;
             }
@@ -290,7 +304,12 @@ public sealed class VoiceSessionController : IDisposable
                 _settings.LocalOnlyMode,
                 _settings.CloudConsentGranted,
                 cloudModel,
-                status => { if (IsSessionValid(sessionId)) EmitState(status, isError: false); },
+                status =>
+                {
+                    if (!IsSessionValid(sessionId)) return;
+                    string? shortOverride = status.Contains("ローカル", StringComparison.Ordinal) ? "ローカル" : null;
+                    EmitState(status, isError: false, shortRouteOverride: shortOverride);
+                },
                 ct).ConfigureAwait(false);
 
             ClearBuffer(vad.TrimmedPcm16);
@@ -301,18 +320,36 @@ public sealed class VoiceSessionController : IDisposable
 
             if (!postDecision.Accepted)
             {
-                ResetToIdle(sessionId, postDecision.RejectReason ?? "認識結果が破棄されました", isError: false);
-                HideWindowRequested?.Invoke();
+                ResetToIdle(sessionId, postDecision.RejectReason ?? "音声が検出できませんでした", isError: true, uiStateOverride: "error");
+                ScheduleAutoHide(1400);
                 return;
             }
 
-            // 3. 後処理パイプライン: Transcript → [Processor...] → FinalText（§3.5）
-            var pipeline = new TranscriptPipeline().Add(_localProcessor);
-            string finalText = await pipeline.RunAsync(sttResult.Text, ct).ConfigureAwait(false);
+            // 3. 後処理パイプライン: Transcript → [LocalRuleTextProcessor → LlmRefineTextProcessor] → FinalText
+            string localText = await _localProcessor.ProcessAsync(sttResult.Text, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(localText))
+            {
+                ResetToIdle(sessionId, "音声が検出できませんでした", isError: true, uiStateOverride: "error");
+                ScheduleAutoHide(1400);
+                return;
+            }
+
+            string finalText = localText;
+            if (_settings.EnableLlmRefine && !_settings.LocalOnlyMode && _settings.CloudConsentGranted)
+            {
+                if (IsSessionValid(sessionId))
+                    EmitState("文章を軽く整えています...", isError: false,
+                        shortRouteOverride: sttResult.Provider == SttProviderKind.LocalWhisper ? "ローカル" : null);
+                finalText = await _llmProcessor.ProcessAsync(localText, ct).ConfigureAwait(false);
+            }
+
+            if (!IsSessionValid(sessionId))
+                return;
+
             if (string.IsNullOrWhiteSpace(finalText))
             {
-                ResetToIdle(sessionId, "整形後テキストが空のため破棄しました", isError: false);
-                HideWindowRequested?.Invoke();
+                ResetToIdle(sessionId, "音声が検出できませんでした", isError: true, uiStateOverride: "error");
+                ScheduleAutoHide(1400);
                 return;
             }
 
@@ -326,11 +363,7 @@ public sealed class VoiceSessionController : IDisposable
                 _state = AppState.Commit;
             }
 
-            string routeTag = sttResult.IsFallback
-                ? $"ローカル切替 ({sttResult.ElapsedMs:F0}ms)"
-                : $"{sttResult.Provider} ({sttResult.ElapsedMs:F0}ms)";
-
-            // 確定順序固定: クリップボード書込 → 成功確認 → 非表示（§3.3）
+            // 確定順序固定: クリップボード書込 → 成功確認 → 確定表示(1400ms) → 自動消滅（§3.3 / motion.md §8）
             var (copied, copyErr) = await ClipboardWriter.TrySetTextWithRetryAsync(
                 finalText,
                 excludeFromHistoryAndCloud: _settings.ExcludeFromClipboardHistory,
@@ -344,6 +377,7 @@ public sealed class VoiceSessionController : IDisposable
             {
                 IntPtr targetHwnd;
                 bool autoPaste;
+                CancellationToken hideToken;
                 lock (_sync)
                 {
                     targetHwnd = _capturedForegroundHwnd;
@@ -351,32 +385,36 @@ public sealed class VoiceSessionController : IDisposable
                     _lastFailedCopyText = null;
                     _activeSessionId = Guid.Empty;
                     _state = AppState.Idle;
+                    hideToken = ResetAutoHideTokenUnsafe();
                 }
-                EmitState($"コピー完了 [{routeTag}]", isError: false);
-                HideWindowRequested?.Invoke();
+
+                EmitState("コピーしました", isError: false, showRetryCopy: false, copyText: finalText, uiStateOverride: "commit");
 
                 if (autoPaste)
                 {
                     // 元のフォアグラウンドウィンドウへ Ctrl+V を送信。
                     // 貼り付け先がない・失敗時はコピーのみで正常終了し、エラー扱いにしない。
                     bool pasted = await AutoPasteSender.TryPasteToWindowAsync(targetHwnd, SelfWindowHwnd).ConfigureAwait(false);
-                    if (pasted)
+                    if (pasted && !hideToken.IsCancellationRequested)
                     {
-                        EmitState($"貼り付け完了 [{routeTag}]", isError: false);
+                        EmitState("貼り付けました", isError: false, showRetryCopy: false, copyText: finalText, uiStateOverride: "commit");
                     }
                 }
+
+                ScheduleAutoHideWithToken(hideToken, 1400);
             }
             else
             {
-                // 最終的に失敗したら結果テキストと「再コピー」ボタンを表示して失敗を明示（黙って消えない）
+                // 最終的に失敗したら結果テキストと「再コピー」ボタンを表示して自動で消さず滞留（§3.3 / states.md）
                 lock (_sync)
                 {
+                    CancelAutoHideUnsafe();
                     _lastFailedCopyText = finalText;
                     _activeSessionId = Guid.Empty;
                     _state = AppState.Idle;
                 }
-                EmitState(copyErr ?? "クリップボード書き込みに失敗しました。下のボタンで再コピーしてください。",
-                    isError: true, showRetryCopy: true, copyText: finalText);
+                EmitState(copyErr ?? "コピーに失敗しました",
+                    isError: true, showRetryCopy: true, copyText: finalText, uiStateOverride: "commit");
             }
         }
         catch (OperationCanceledException)
@@ -387,7 +425,8 @@ public sealed class VoiceSessionController : IDisposable
         {
             if (IsSessionValid(sessionId))
             {
-                ResetToIdle(sessionId, $"認識エラー: {ex.Message}", isError: true);
+                ResetToIdle(sessionId, $"認識エラー: {ex.Message}", isError: true, uiStateOverride: "error");
+                ScheduleAutoHide(2400);
             }
         }
     }
@@ -408,27 +447,30 @@ public sealed class VoiceSessionController : IDisposable
         {
             IntPtr targetHwnd;
             bool autoPaste;
+            CancellationToken hideToken;
             lock (_sync)
             {
                 targetHwnd = _capturedForegroundHwnd;
                 autoPaste = _settings.AutoPasteAfterCopy;
                 _lastFailedCopyText = null;
+                hideToken = ResetAutoHideTokenUnsafe();
             }
-            EmitState("再コピー完了", isError: false);
-            HideWindowRequested?.Invoke();
+            EmitState("コピーしました", isError: false, showRetryCopy: false, copyText: text, uiStateOverride: "commit");
 
             if (autoPaste)
             {
                 bool pasted = await AutoPasteSender.TryPasteToWindowAsync(targetHwnd, SelfWindowHwnd).ConfigureAwait(false);
-                if (pasted)
+                if (pasted && !hideToken.IsCancellationRequested)
                 {
-                    EmitState("再コピー・貼り付け完了", isError: false);
+                    EmitState("貼り付けました", isError: false, showRetryCopy: false, copyText: text, uiStateOverride: "commit");
                 }
             }
+
+            ScheduleAutoHideWithToken(hideToken, 1400);
         }
         else
         {
-            EmitState(err ?? "再コピーに失敗しました", isError: true, showRetryCopy: true, copyText: text);
+            EmitState(err ?? "再コピーに失敗しました", isError: true, showRetryCopy: true, copyText: text, uiStateOverride: "commit");
         }
     }
 
@@ -438,6 +480,7 @@ public sealed class VoiceSessionController : IDisposable
         bool wasTranscribing;
         lock (_sync)
         {
+            CancelAutoHideUnsafe();
             wasTranscribing = _state == AppState.Transcribing;
             _activeSessionId = Guid.Empty;
             _sessionCommitted = true;
@@ -486,7 +529,7 @@ public sealed class VoiceSessionController : IDisposable
         }
     }
 
-    private void ResetToIdle(Guid sessionId, string message, bool isError)
+    private void ResetToIdle(Guid sessionId, string message, bool isError, string? uiStateOverride = null)
     {
         lock (_sync)
         {
@@ -494,8 +537,50 @@ public sealed class VoiceSessionController : IDisposable
             _activeSessionId = Guid.Empty;
             _state = AppState.Idle;
         }
-        EmitState(message, isError);
+        EmitState(message, isError, uiStateOverride: uiStateOverride);
     }
+
+    private CancellationToken ResetAutoHideTokenUnsafe()
+    {
+        CancelAutoHideUnsafe();
+        _autoHideCts = new CancellationTokenSource();
+        return _autoHideCts.Token;
+    }
+
+    private void CancelAutoHideUnsafe()
+    {
+        try { _autoHideCts?.Cancel(); } catch { }
+        _autoHideCts?.Dispose();
+        _autoHideCts = null;
+    }
+
+    private void ScheduleAutoHide(int delayMs)
+    {
+        CancellationToken token;
+        lock (_sync) token = ResetAutoHideTokenUnsafe();
+        ScheduleAutoHideWithToken(token, delayMs);
+    }
+
+    private void ScheduleAutoHideWithToken(CancellationToken token, int delayMs)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, token).ConfigureAwait(false);
+                if (!token.IsCancellationRequested)
+                    HideWindowRequested?.Invoke();
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private string? GetLlmApiKey(SttProviderKind provider) => provider switch
+    {
+        SttProviderKind.Groq => _secretStore.GetSecret("groq_api_key"),
+        SttProviderKind.OpenAi => _secretStore.GetSecret("openai_api_key"),
+        _ => null
+    };
 
     private ISttEngine? CreateConfiguredCloudEngine()
     {
@@ -534,7 +619,13 @@ public sealed class VoiceSessionController : IDisposable
         _ => string.Empty
     };
 
-    public UiStateSnapshot BuildSnapshot(string statusMessage, bool isError, bool showRetryCopy = false, string? copyText = null)
+    public UiStateSnapshot BuildSnapshot(
+        string statusMessage,
+        bool isError,
+        bool showRetryCopy = false,
+        string? copyText = null,
+        string? uiStateOverride = null,
+        string? shortRouteOverride = null)
     {
         AppState st;
         double elapsedMs = 0;
@@ -555,14 +646,34 @@ public sealed class VoiceSessionController : IDisposable
             ? (_settings.LocalOnlyMode ? "ローカル専用" : "ローカル")
             : $"クラウド: {_settings.CloudProvider}";
 
+        string shortRoute = shortRouteOverride ?? (isLocal
+            ? "ローカル"
+            : _settings.CloudProvider switch
+            {
+                SttProviderKind.Groq => "Groq",
+                SttProviderKind.OpenAi => "OpenAI",
+                SttProviderKind.GoogleV2 => "Google",
+                _ => "ローカル"
+            });
+
+        string uiState = uiStateOverride ?? st switch
+        {
+            AppState.Recording => "recording",
+            AppState.Transcribing => "transcribing",
+            AppState.Commit => "commit",
+            _ => isError ? "error" : "idle"
+        };
+
         string costLabel = $"今月: ¥{usage.EstimatedCostJpy:F1} / ¥{_settings.MonthlyBudgetJpy:F0} ({usage.CloudRequestCount}回)";
         string hotkeyLabel = FormatHotkey(_settings.HotkeyModifiers, _settings.HotkeyVirtualKey);
 
         return new UiStateSnapshot(
             State: st,
+            UiState: uiState,
             StatusMessage: statusMessage,
             IsError: isError,
             RouteLabel: routeLabel,
+            ShortRouteLabel: shortRoute,
             IsLocalRoute: isLocal,
             CostLabel: costLabel,
             HotkeyLabel: hotkeyLabel,
@@ -573,9 +684,15 @@ public sealed class VoiceSessionController : IDisposable
             KeepResultBox: showRetryCopy);
     }
 
-    public void EmitState(string statusMessage, bool isError, bool showRetryCopy = false, string? copyText = null)
+    public void EmitState(
+        string statusMessage,
+        bool isError,
+        bool showRetryCopy = false,
+        string? copyText = null,
+        string? uiStateOverride = null,
+        string? shortRouteOverride = null)
     {
-        StateChanged?.Invoke(BuildSnapshot(statusMessage, isError, showRetryCopy, copyText));
+        StateChanged?.Invoke(BuildSnapshot(statusMessage, isError, showRetryCopy, copyText, uiStateOverride, shortRouteOverride));
     }
 
     public static string FormatHotkey(uint modifiers, uint vk)

@@ -36,9 +36,14 @@ public sealed class AppSettings
     public int WhisperThreads { get; set; } = 6;
     public int WorkerIdleUnloadMinutes { get; set; } = 5;
 
-    // 後処理
+    // 後処理（ローカル整形 & LLM 整文）
     public bool EnableLocalPostProcess { get; set; } = true;
     public bool RemoveFillers { get; set; } = true;
+    public bool EnableLlmRefine { get; set; } = true;
+    public double LlmBudgetCutoffRatio { get; set; } = 0.80; // 月間予算の 80% に達したら整文だけ自動停止
+    public string GroqLlmModel { get; set; } = "openai/gpt-oss-20b";
+    public string OpenAiLlmModel { get; set; } = "gpt-4o-mini";
+    public int LlmTimeoutMs { get; set; } = 2500;
 
     // ホットキー（既定: Ctrl+Alt+Space。Ctrl+Shift+Space は Windows IME 等と競合しやすいため回避）
     // Win32 Modifiers: Alt=1, Ctrl=2, Shift=4, Win=8
@@ -47,9 +52,9 @@ public sealed class AppSettings
 
     // UI・フィードバック・プライバシー・自動ペースト
     public bool AutoPasteAfterCopy { get; set; } = true;
-    public int OverlayOpacityPercent { get; set; } = 85;
-    public int OverlayFadeDurationMs { get; set; } = 150;
-    public bool PlayStartSound { get; set; } = true;
+    public int OverlayOpacityPercent { get; set; } = 90; // tokens.css --glass-default (60〜100)
+    public int OverlayFadeDurationMs { get; set; } = 180; // tokens.css --dur-swap (80〜400, 0で最小)
+    public bool PlayStartSound { get; set; } = false;
     public bool ExcludeFromClipboardHistory { get; set; } = false;
 
     // ウィンドウ位置の記憶（表示時にマルチモニタ作業領域内へ必ず補正する）

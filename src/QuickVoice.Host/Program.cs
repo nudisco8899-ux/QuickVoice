@@ -13,10 +13,13 @@ internal static class Program
     private static int Main(string[] args)
     {
         bool selfTestMode = args.Any(a => string.Equals(a, "--m0-selftest", StringComparison.OrdinalIgnoreCase));
+        string? pasteTargetHex = GetArgValue(args, "--paste-test");
+        string? pasteText = GetArgValue(args, "--text");
+        bool isAutomatedMode = selfTestMode || !string.IsNullOrWhiteSpace(pasteTargetHex);
         string? reportPath = GetArgValue(args, "--report");
 
         using var mutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out bool createdNew);
-        if (!createdNew && !selfTestMode)
+        if (!createdNew && !isAutomatedMode)
         {
             // 二重起動防止（§3.1）
             MessageBox.Show("QuickVoice はすでにタスクトレイで起動しています。", "QuickVoice",
@@ -35,7 +38,7 @@ internal static class Program
         };
 
         // §3.6 初回起動時の外部音声送信に関する同意取得（セルフテスト時はスキップ）
-        if (!selfTestMode && !settings.PrivacyConsentCompleted)
+        if (!isAutomatedMode && !settings.PrivacyConsentCompleted)
         {
             using var consent = new ConsentDialog(settings.CloudProvider);
             consent.ShowDialog();
@@ -57,6 +60,18 @@ internal static class Program
             form.BeginInvoke(new Action(async () =>
             {
                 string result = await form.RunSelfTestAsync();
+                if (!string.IsNullOrWhiteSpace(reportPath))
+                {
+                    File.WriteAllText(reportPath, result);
+                }
+                form.ExitCompletely();
+            }));
+        }
+        else if (!string.IsNullOrWhiteSpace(pasteTargetHex))
+        {
+            form.BeginInvoke(new Action(async () =>
+            {
+                string result = await form.RunPasteVerifyAsync(pasteTargetHex, pasteText ?? "QuickVoice_AutoPaste_OK");
                 if (!string.IsNullOrWhiteSpace(reportPath))
                 {
                     File.WriteAllText(reportPath, result);

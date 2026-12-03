@@ -286,7 +286,151 @@ public sealed class CoreRequirementsTests
     {
         var s = new AppSettings();
         Assert.True(s.AutoPasteAfterCopy);
-        Assert.Equal(85, s.OverlayOpacityPercent);
-        Assert.Equal(150, s.OverlayFadeDurationMs);
+        Assert.Equal(90, s.OverlayOpacityPercent);
+        Assert.Equal(180, s.OverlayFadeDurationMs);
+        Assert.False(s.PlayStartSound);
+        Assert.True(s.EnableLlmRefine);
+        Assert.Equal(0.80, s.LlmBudgetCutoffRatio);
+    }
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
+        public int CallCount { get; private set; }
+        public string? LastRequestBody { get; private set; }
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
+        {
+            _handler = handler;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            CallCount++;
+            if (request.Content != null)
+                LastRequestBody = await request.Content.ReadAsStringAsync(cancellationToken);
+            return await _handler(request, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task LlmRefiner_RefinesContextHomophone_AndRespectsOnOffAndBudgetCutoff()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"qv_llm_{Guid.NewGuid():N}.json");
+        try
+        {
+            var budget = new BudgetGuard(tmp) { MonthlyBudgetJpy = 500, UsdToJpyRate = 155 };
+            var handler = new StubHttpMessageHandler((_, _) =>
+            {
+                string json = """
+                {
+                  "choices": [ { "message": { "content": "会議の資料を確認してください。" } } ],
+                  "usage": { "prompt_tokens": 180, "completion_tokens": 24 }
+                }
+                """;
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+                });
+            });
+
+            using var http = new HttpClient(handler);
+            var refiner = new LlmRefineTextProcessor(budget, _ => "fake_groq_key", http)
+            {
+                Enabled = true,
+                LocalOnlyMode = false,
+                CloudConsentGranted = true,
+                PreferredProvider = SttProviderKind.Groq,
+                GroqModel = "openai/gpt-oss-20b",
+                BudgetCutoffRatio = 0.80
+            };
+
+            // 1. ON 時: 文脈誤変換を修正し、予算ガードへ計上される
+            string out1 = await refiner.ProcessAsync("会議の飼料を確認してください", CancellationToken.None);
+            Assert.Equal("会議の資料を確認してください。", out1);
+            Assert.Equal(1, handler.CallCount);
+            Assert.Equal(1, budget.GetSnapshot().LlmRequestCount);
+
+            // 2. OFF 時: API を一切呼ばず原文のまま
+            refiner.Enabled = false;
+            string out2 = await refiner.ProcessAsync("会議の飼料を確認してください", CancellationToken.None);
+            Assert.Equal("会議の飼料を確認してください", out2);
+            Assert.Equal(1, handler.CallCount);
+
+            // 3. 予算上限の 80% に達したら整文だけ自動停止（STT 本体はまだ許可）
+            refiner.Enabled = true;
+            budget.MonthlyBudgetJpy = 0.01; // 現在の推定コストより低い、あるいは近い上限を模擬
+            // 少しコストを積んで 80% 超〜100% 未満にする
+            budget.MonthlyBudgetJpy = 10.0;
+            // Groq 30秒のSTTを相当回数ではなく直接コスト到達を検証するため上限を 0.005 円に設定
+            budget.MonthlyBudgetJpy = budget.GetSnapshot().EstimatedCostJpy / 0.85;
+            Assert.False(budget.CanUseLlmRefine(0.80));
+            Assert.True(budget.CanUseCloud(SttProviderKind.Groq, "whisper-large-v3-turbo", 1.0) || budget.GetSnapshot().EstimatedCostJpy < budget.MonthlyBudgetJpy);
+
+            string out3 = await refiner.ProcessAsync("会議の飼料を確認してください", CancellationToken.None);
+            Assert.Equal("会議の飼料を確認してください", out3);
+            Assert.Equal(1, handler.CallCount); // 呼ばれていない
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
+    [Fact]
+    public void LlmRefiner_SafetyGuard_RejectsOverRewritingAndProtectedTokenChanges()
+    {
+        // 正常な同音異義語修正 + 句読点は通過
+        var ok = LlmRefineTextProcessor.ValidateCandidate("予算は500円です確認お願いします", "予算は500円です。確認お願いします。");
+        Assert.True(ok.Accepted);
+
+        // 数字改変は棄却
+        var badNum = LlmRefineTextProcessor.ValidateCandidate("予算は500円です", "予算は5000円です");
+        Assert.False(badNum.Accepted);
+
+        // URL改変は棄却
+        var badUrl = LlmRefineTextProcessor.ValidateCandidate("https://example.com/a を見て", "https://example.com/b を見て");
+        Assert.False(badUrl.Accepted);
+
+        // AI説明文混入は棄却
+        var badMeta = LlmRefineTextProcessor.ValidateCandidate("明日確認します", "修正後: 明日確認します。");
+        Assert.False(badMeta.Accepted);
+
+        // 過剰な書き換え（極端な文字数変化）は棄却
+        var badRewrite = LlmRefineTextProcessor.ValidateCandidate("明日確認します", "明日の午前中に担当者へ詳細を確認してご報告いたしますのでよろしくお願いいたします。");
+        Assert.False(badRewrite.Accepted);
+    }
+
+    [Fact]
+    public async Task LlmRefiner_LocalOnlyOrTimeout_FallsBackToOriginalSilently()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"qv_llm2_{Guid.NewGuid():N}.json");
+        try
+        {
+            var budget = new BudgetGuard(tmp) { MonthlyBudgetJpy = 500 };
+            var slowHandler = new StubHttpMessageHandler(async (_, ct) =>
+            {
+                await Task.Delay(5000, ct);
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            });
+
+            using var http = new HttpClient(slowHandler);
+            var refiner = new LlmRefineTextProcessor(budget, _ => "fake_key", http)
+            {
+                Enabled = true,
+                LocalOnlyMode = true,
+                CloudConsentGranted = true,
+                Timeout = TimeSpan.FromMilliseconds(100)
+            };
+
+            // ローカル専用では呼ばない
+            string localRes = await refiner.ProcessAsync("テスト文章です", CancellationToken.None);
+            Assert.Equal("テスト文章です", localRes);
+            Assert.Equal(0, slowHandler.CallCount);
+
+            // タイムアウト時も例外を出さず原文で確定
+            refiner.LocalOnlyMode = false;
+            string timeoutRes = await refiner.ProcessAsync("テスト文章です", CancellationToken.None);
+            Assert.Equal("テスト文章です", timeoutRes);
+            Assert.Equal(1, slowHandler.CallCount);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
 }

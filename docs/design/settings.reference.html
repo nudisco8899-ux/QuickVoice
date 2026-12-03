@@ -1,0 +1,262 @@
+<!-- @dsCard group="画面" height=832 width=960 subtitle="オーバーレイと同じ言語でつくった設定画面。トグルとスライダーは実際に動き、下 2 つは効果がその場で見える" -->
+<div class="stage">
+  <div class="panel" id="panel">
+    <div class="titlebar">
+      <span class="t-title title">設定</span>
+      <span class="t-sub caption">QuickVoice 1.0</span>
+      <button class="ghost" title="閉じる" aria-label="閉じる">
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
+      </button>
+    </div>
+
+    <div class="panelbody">
+      <nav class="nav">
+        <button class="nav-i on" data-pane="general">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.6v2M10 15.4v2M2.6 10h2M15.4 10h2M4.8 4.8l1.4 1.4M13.8 13.8l1.4 1.4M15.2 4.8l-1.4 1.4M6.2 13.8l-1.4 1.4"/></svg>
+          <span class="body">一般</span></button>
+        <button class="nav-i" data-pane="stt">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h2.4l1.8-4.2 2.4 8.4 2.2-6 1.4 3.4H17"/></svg>
+          <span class="body">認識</span></button>
+        <button class="nav-i" data-pane="privacy">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.8l5.6 2.2v4.4c0 3.3-2.3 6.3-5.6 7.8-3.3-1.5-5.6-4.5-5.6-7.8V5z"/></svg>
+          <span class="body">プライバシー</span></button>
+        <span class="nav-mark" id="navMark"></span>
+      </nav>
+
+      <div class="pane-wrap">
+        <section class="pane on" data-pane="general">
+          <h3 class="section">動作</h3>
+          <div class="group">
+            <div class="row">
+              <div class="rt">
+                <span class="body">自動ペースト</span>
+                <span class="label desc">認識が終わったら前面のアプリへそのまま貼り付けます。貼り付け先が録音開始時と同じウィンドウであることを確認してから実行します。</span>
+              </div>
+              <button class="sw" role="switch" aria-checked="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="rt">
+                <span class="body">LLM 整文 <span class="tag caption">実験</span></span>
+                <span class="label desc">句読点と言い回しをクラウド LLM で整えます。2 秒で応答がなければ整文せずに確定します。</span>
+              </div>
+              <button class="sw" role="switch" aria-checked="false"><span class="knob"></span></button>
+            </div>
+            <div class="row">
+              <div class="rt">
+                <span class="body">ホットキー</span>
+                <span class="label desc">押して録音開始、もう一度押して停止。</span>
+              </div>
+              <span class="kbdset"><span class="kbd hotkey">Ctrl</span><span class="kbd hotkey">Alt</span><span class="kbd hotkey">Space</span></span>
+            </div>
+          </div>
+
+          <h3 class="section">見た目</h3>
+          <div class="group">
+            <div class="row">
+              <div class="rt">
+                <span class="body">背景の不透明度</span>
+                <span class="label desc">オーバーレイの地の濃さ。60% より薄くはできません（文字が読めなくなるため）。</span>
+              </div>
+              <div class="ctl">
+                <div class="slider"><div class="track"></div><div class="fill" id="f1"></div><input type="range" min="60" max="100" step="1" value="90" id="s1" aria-label="背景の不透明度"></div>
+                <span class="timer val" id="v1">90%</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="rt">
+                <span class="body">フェード時間</span>
+                <span class="label desc">出現・消滅にかける時間。短くしても形の動きは残ります。0 にはできません。</span>
+              </div>
+              <div class="ctl">
+                <div class="slider"><div class="track"></div><div class="fill" id="f2"></div><input type="range" min="80" max="400" step="10" value="180" id="s2" aria-label="フェード時間"></div>
+                <span class="timer val" id="v2">180ms</span>
+              </div>
+            </div>
+            <div class="row prow">
+              <div class="rt">
+                <span class="body">プレビュー</span>
+                <span class="label desc">上の 2 つの設定が反映されます。</span>
+              </div>
+              <div class="pv">
+                <div class="mini" id="mini">
+                  <span class="mdot"></span>
+                  <span class="mwave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                  <span class="timer mtimer">1.4s</span>
+                </div>
+                <button class="btn" id="replay">出し直す</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="pane" data-pane="stt">
+          <h3 class="section">経路</h3>
+          <div class="group">
+            <div class="row"><div class="rt"><span class="body">クラウド優先</span><span class="label desc">Groq → OpenAI → Google。3 秒で切れたら同じ録音でローカルへ切り替えます。</span></div><button class="sw on" role="switch" aria-checked="true"><span class="knob"></span></button></div>
+            <div class="row"><div class="rt"><span class="body">ローカル専用</span><span class="label desc">外部へ音声を送りません。whisper.cpp（small-q5_1, CPU）のみ。</span></div><button class="sw" role="switch" aria-checked="false"><span class="knob"></span></button></div>
+            <div class="row"><div class="rt"><span class="body">当月の予算</span><span class="label desc">上限に達したら自動でローカルへ降格します。</span></div><span class="timer val">¥120 / ¥500</span></div>
+          </div>
+        </section>
+
+        <section class="pane" data-pane="privacy">
+          <h3 class="section">クリップボード</h3>
+          <div class="group">
+            <div class="row"><div class="rt"><span class="body">履歴と同期から除外</span><span class="label desc">Win+V の履歴やクラウド同期に残さない形式でコピーします。</span></div><button class="sw" role="switch" aria-checked="false"><span class="knob"></span></button></div>
+            <div class="row"><div class="rt"><span class="body">API キー</span><span class="label desc">Windows DPAPI で暗号化して保管。平文の設定ファイルには書き出しません。</span></div><span class="label val">登録済み ····</span></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--font-ui, system-ui); color: var(--ink-100); background: transparent; }
+  .stage { padding: 16px; display: flex; justify-content: center; }
+
+  .panel {
+    --a: .90;
+    width: 840px; height: 784px; display: flex; flex-direction: column; overflow: hidden;
+    border-radius: var(--radius-lg, 26px);
+    border: 1px solid var(--glass-edge);
+    background: color-mix(in srgb, var(--glass-100) calc(var(--a) * 100%), transparent);
+    box-shadow: var(--shadow-panel);
+    backdrop-filter: blur(18px);
+  }
+  .titlebar { flex: 0 0 auto; height: 56px; display: flex; align-items: center; gap: var(--space-3, 12px); padding: 0 var(--space-5, 20px); border-bottom: 1px solid var(--glass-edge); }
+  .t-sub { color: var(--ink-45); margin-right: auto; }
+  .ghost { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid transparent; border-radius: var(--radius-sm, 10px); background: transparent; color: var(--ink-70); cursor: pointer; transition: background var(--dur-instant, 90ms) ease, color var(--dur-instant, 90ms) ease; }
+  .ghost:hover { background: var(--glass-300); color: var(--ink-100); }
+  .ghost:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+
+  .panelbody { display: flex; min-height: 0; flex: 1 1 auto; }
+  nav.nav { position: relative; flex: 0 0 188px; padding: var(--space-4, 16px) var(--space-3, 12px); border-right: 1px solid var(--glass-edge); display: flex; flex-direction: column; gap: 2px; }
+  .nav-i { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border: 1px solid transparent; border-radius: var(--radius-sm, 10px); background: transparent; color: var(--ink-70); font: inherit; text-align: left; cursor: pointer; transition: background var(--dur-instant, 90ms) ease, color var(--dur-instant, 90ms) ease; }
+  .nav-i:hover { background: var(--glass-200); }
+  .nav-i.on { background: var(--glass-200); color: var(--ink-100); }
+  .nav-i:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+  .nav-mark { position: absolute; left: 4px; width: 3px; border-radius: var(--radius-pill, 999px); background: var(--voice-500); transition: transform 260ms var(--ease-morph, ease), height 260ms var(--ease-morph, ease); }
+
+  .pane-wrap { position: relative; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+  .pane { position: absolute; inset: 0; padding: var(--space-5, 20px) var(--space-6, 24px) var(--space-6, 24px); overflow-y: auto; opacity: 0; visibility: hidden; transform: translateY(8px);
+          transition: opacity 120ms var(--ease-exit, ease), transform 120ms var(--ease-exit, ease), visibility 0s linear 120ms; }
+  .pane.on { opacity: 1; visibility: visible; transform: none; transition: opacity 220ms var(--ease-swap, ease) 90ms, transform 220ms var(--ease-swap, ease) 90ms, visibility 0s linear 90ms; }
+
+  h3.section { margin: 0 0 10px; color: var(--ink-45); text-transform: none; }
+  h3.section + .group { margin-bottom: var(--space-6, 24px); }
+  .group { border: 1px solid var(--glass-edge); border-radius: var(--radius-md, 14px); background: var(--glass-200); overflow: hidden; }
+  .row { display: flex; align-items: center; gap: var(--space-5, 20px); padding: var(--space-4, 16px); }
+  .row + .row { border-top: 1px solid var(--glass-edge); }
+  .rt { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+  .desc { color: var(--ink-70); }
+  .tag { margin-left: 6px; padding: 1px 7px; border-radius: var(--radius-pill, 999px); border: 1px solid var(--glass-edge); background: var(--glass-300); color: var(--ink-70); vertical-align: 1px; }
+  .val { color: var(--ink-70); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* トグル */
+  .sw { flex: 0 0 auto; width: 44px; height: 26px; padding: 3px; border: 1px solid var(--glass-edge); border-radius: var(--radius-pill, 999px); background: var(--track); cursor: pointer; transition: background 180ms var(--ease-swap, ease), border-color 180ms ease; }
+  .sw .knob { display: block; width: 18px; height: 18px; border-radius: var(--radius-pill, 999px); background: var(--control-knob); box-shadow: var(--shadow-rise); transform: translateX(0); transition: transform 260ms var(--ease-spring, cubic-bezier(.34,1.46,.64,1)); }
+  .sw.on { background: var(--voice-500); border-color: transparent; }
+  .sw.on .knob { transform: translateX(18px); background: var(--on-voice); }
+  .sw:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+
+  /* スライダー */
+  .ctl { flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-3, 12px); }
+  .slider { position: relative; width: 168px; height: 20px; display: flex; align-items: center; }
+  .track { position: absolute; left: 0; right: 0; height: 4px; border-radius: var(--radius-pill, 999px); background: var(--track); }
+  .fill { position: absolute; left: 0; height: 4px; border-radius: var(--radius-pill, 999px); background: var(--voice-500); width: 50%; }
+  .slider input { position: absolute; inset: 0; width: 100%; margin: 0; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
+  .slider input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: var(--radius-pill, 999px); background: var(--ink-100); border: none; box-shadow: var(--shadow-rise); }
+  .slider input::-moz-range-thumb { width: 16px; height: 16px; border: none; border-radius: 999px; background: var(--ink-100); box-shadow: var(--shadow-rise); }
+  .slider input:focus-visible { outline: none; }
+  .slider input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--focus-ring); }
+  .val { min-width: 54px; text-align: right; }
+
+  .kbdset { display: flex; gap: 4px; flex: 0 0 auto; }
+  .kbd { padding: 3px 8px; border-radius: var(--radius-xs, 6px); background: var(--glass-300); border: 1px solid var(--glass-edge); color: var(--ink-70); }
+
+  /* プレビュー */
+  .prow { align-items: flex-start; }
+  .pv { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+  .mini { --a: .9; width: 236px; height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 14px;
+          border-radius: var(--radius-lg, 26px); border: 1px solid var(--glass-edge);
+          background: color-mix(in srgb, var(--glass-100) calc(var(--a) * 100%), transparent);
+          box-shadow: var(--shadow-overlay); transform-origin: 50% 100%; }
+  .mini.out { opacity: 0; transform: translateY(10px) scale(.95); }
+  .mini { transition: opacity var(--fade, 180ms) var(--ease-swap, ease), transform 320ms var(--ease-morph, ease); }
+  .mdot { width: 10px; height: 10px; flex: 0 0 10px; border-radius: var(--radius-pill, 999px); background: var(--signal-live); animation: mp 1600ms ease-in-out infinite; }
+  @keyframes mp { 0%,100% { transform: scale(1); opacity: 1 } 50% { transform: scale(.84); opacity: .6 } }
+  .mwave { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; height: 28px; }
+  .mwave i { width: 4px; border-radius: 2px; background: var(--voice-500); height: 6px; animation: mw 900ms ease-in-out infinite; }
+  .mwave i:nth-child(2n) { animation-duration: 1100ms } .mwave i:nth-child(3n) { animation-duration: 1300ms }
+  .mwave i:nth-child(2) { animation-delay: 80ms } .mwave i:nth-child(3) { animation-delay: 160ms } .mwave i:nth-child(4) { animation-delay: 240ms }
+  .mwave i:nth-child(5) { animation-delay: 60ms } .mwave i:nth-child(6) { animation-delay: 300ms } .mwave i:nth-child(7) { animation-delay: 120ms }
+  .mwave i:nth-child(8) { animation-delay: 220ms } .mwave i:nth-child(9) { animation-delay: 40ms } .mwave i:nth-child(10) { animation-delay: 280ms }
+  .mwave i:nth-child(11) { animation-delay: 140ms } .mwave i:nth-child(12) { animation-delay: 200ms }
+  @keyframes mw { 0%,100% { height: 6px } 50% { height: 26px } }
+  .mtimer { color: var(--ink-70); flex: 0 0 auto; }
+  .btn { font: inherit; font-size: 13px; padding: 7px 12px; border-radius: var(--radius-sm, 10px); border: 1px solid var(--glass-edge); background: var(--glass-300); color: var(--ink-100); cursor: pointer; transition: background var(--dur-instant, 90ms) ease, transform 60ms ease; }
+  .btn:active { transform: scale(.97); }
+  .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mdot, .mwave i { animation: none !important; }
+    .nav-mark, .pane, .sw .knob { transition-duration: 120ms !important; }
+  }
+</style>
+
+<script>
+(function () {
+  var panel = document.getElementById('panel');
+
+  [].forEach.call(document.querySelectorAll('.sw'), function (sw) {
+    sw.addEventListener('click', function () {
+      var on = !sw.classList.contains('on');
+      sw.classList.toggle('on', on);
+      sw.setAttribute('aria-checked', String(on));
+    });
+  });
+
+  var mark = document.getElementById('navMark');
+  function moveMark(btn) {
+    var nav = btn.parentElement.getBoundingClientRect(), r = btn.getBoundingClientRect();
+    mark.style.height = (r.height - 12) + 'px';
+    mark.style.transform = 'translateY(' + (r.top - nav.top + 6) + 'px)';
+  }
+  [].forEach.call(document.querySelectorAll('.nav-i'), function (btn) {
+    btn.addEventListener('click', function () {
+      [].forEach.call(document.querySelectorAll('.nav-i'), function (b) { b.classList.toggle('on', b === btn); });
+      [].forEach.call(document.querySelectorAll('.pane'), function (p) { p.classList.toggle('on', p.dataset.pane === btn.dataset.pane); });
+      moveMark(btn);
+    });
+  });
+  requestAnimationFrame(function () { moveMark(document.querySelector('.nav-i.on')); });
+
+  var mini = document.getElementById('mini');
+  var s1 = document.getElementById('s1'), f1 = document.getElementById('f1'), v1 = document.getElementById('v1');
+  var s2 = document.getElementById('s2'), f2 = document.getElementById('f2'), v2 = document.getElementById('v2');
+
+  function pct(el) { return ((el.value - el.min) / (el.max - el.min) * 100) + '%'; }
+  function applyOpacity() {
+    var a = (s1.value / 100).toFixed(2);
+    f1.style.width = pct(s1); v1.textContent = s1.value + '%';
+    panel.style.setProperty('--a', a); mini.style.setProperty('--a', a);
+  }
+  var t = null;
+  function replay() {
+    mini.classList.add('out');
+    clearTimeout(t);
+    t = setTimeout(function () { mini.classList.remove('out'); }, Number(s2.value) + 120);
+  }
+  function applyFade(play) {
+    f2.style.width = pct(s2); v2.textContent = s2.value + 'ms';
+    mini.style.setProperty('--fade', s2.value + 'ms');
+    if (play) replay();
+  }
+  s1.addEventListener('input', applyOpacity);
+  s2.addEventListener('input', function () { applyFade(false); });
+  s2.addEventListener('change', function () { applyFade(true); });
+  document.getElementById('replay').addEventListener('click', replay);
+  applyOpacity(); applyFade(false);
+})();
+</script>

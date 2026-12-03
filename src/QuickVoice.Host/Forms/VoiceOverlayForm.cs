@@ -14,9 +14,8 @@ public sealed class VoiceOverlayForm : Form
 {
     private const int HotkeyToggleId = 0x5156;
     private const int HotkeyEscId = 0x5157;
-    private const int CompactWidth = 288;
-    private const int CompactHeight = 148;
-    private const int RetryExpandedHeight = 204;
+    private const int CanvasWidth = 520;
+    private const int CanvasHeight = 200;
 
     private readonly VoiceSessionController _controller;
     private readonly AudioDeviceWatcher _deviceWatcher = new();
@@ -24,12 +23,11 @@ public sealed class VoiceOverlayForm : Form
     private readonly NotifyIcon _trayIcon = new();
     private readonly ContextMenuStrip _trayMenu = new();
     private readonly System.Windows.Forms.Timer _fullscreenCheckTimer = new() { Interval = 15_000 };
-    private readonly System.Windows.Forms.Timer _fadeTimer = new() { Interval = 15 };
-    private readonly Stopwatch _fadeStopwatch = new();
-    private double _fadeStartOpacity;
-    private double _fadeTargetOpacity;
-    private int _fadeCurrentDurationMs;
-    private Action? _onFadeCompleted;
+    private int _transitionGeneration;
+    private TaskCompletionSource<bool>? _readyToShowTcs;
+    private TaskCompletionSource<bool>? _leftTcs;
+    private bool _lastPrepareHandshakeOk;
+    private bool _lastLeaveHandshakeOk;
 
     private readonly ToolStripMenuItem _miShowHide = new("入力ウィンドウを表示");
     private readonly ToolStripMenuItem _miStopReset = new("録音・認識を停止／リセット");
@@ -73,8 +71,8 @@ public sealed class VoiceOverlayForm : Form
         }
     }
 
-    private double TargetOpacity => Math.Clamp(_controller.Settings.OverlayOpacityPercent, 30, 100) / 100.0;
-    private int FadeDurationMs => Math.Clamp(_controller.Settings.OverlayFadeDurationMs, 0, 1000);
+    private double GlassOpacity => Math.Clamp(_controller.Settings.OverlayOpacityPercent, 60, 100) / 100.0;
+    private int FadeDurationMs => Math.Clamp(_controller.Settings.OverlayFadeDurationMs, 0, 400);
 
     public VoiceOverlayForm(VoiceSessionController controller)
     {
@@ -86,15 +84,14 @@ public sealed class VoiceOverlayForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(CompactWidth, CompactHeight);
-        BackColor = Color.FromArgb(18, 21, 29);
-        Opacity = TargetOpacity;
+        ClientSize = new Size(CanvasWidth, CanvasHeight);
+        // DWM 透過合成（DwmExtendFrameIntoClientArea）のためクライアント背景は黒（アルファ0）かつ Opacity=1.0 固定
+        BackColor = Color.Black;
+        Opacity = 1.0;
 
         _webView.Dock = DockStyle.Fill;
         _webView.DefaultBackgroundColor = Color.Transparent;
         Controls.Add(_webView);
-
-        _fadeTimer.Tick += OnFadeTimerTick;
 
         SetupTray();
         WireControllerEvents();
@@ -111,6 +108,15 @@ public sealed class VoiceOverlayForm : Form
     {
         base.OnHandleCreated(e);
         _controller.SelfWindowHwnd = Handle;
+
+        // 520×200 固定透明キャンバス（implementation.md §1）：DWM でクライアント領域全体を透過し、OS 枠線も消す
+        var margins = new NativeMethods.MARGINS { leftWidth = -1, rightWidth = -1, topHeight = -1, bottomHeight = -1 };
+        NativeMethods.DwmExtendFrameIntoClientArea(Handle, ref margins);
+        int corner = NativeMethods.DWMWCP_DONOTROUND;
+        NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+        int borderNone = NativeMethods.DWMWA_COLOR_NONE;
+        NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_BORDER_COLOR, ref borderNone, sizeof(int));
+
         RegisterConfiguredHotkey(notifyOnFailure: true);
         _wtsRegistered = NativeMethods.WTSRegisterSessionNotification(Handle, NativeMethods.NOTIFY_FOR_THIS_SESSION);
 
@@ -248,7 +254,7 @@ public sealed class VoiceOverlayForm : Form
         _controller.AudioLevelChanged += level =>
         {
             var now = DateTime.UtcNow;
-            if ((now - _lastLevelPushUtc).TotalMilliseconds < 50) return; // 最大 20fps に間引き
+            if ((now - _lastLevelPushUtc).TotalMilliseconds < 28) return; // 30Hz 以上（約 35Hz）で送信（implementation.md §4）
             _lastLevelPushUtc = now;
             SafeUi(() => PushAudioLevelToWebView(level));
         };
@@ -280,13 +286,16 @@ public sealed class VoiceOverlayForm : Form
             core.NavigationCompleted += async (_, _) =>
             {
                 _webViewReady = true;
-                PushVisibilityToWebView(_overlayVisible);
-                if (_latestSnapshot != null)
-                    PushStateToWebView(_latestSnapshot);
-
-                // 非表示状態で先行生成が完了したら即 TrySuspend して省リソース化（§2-4）
-                if (!_overlayVisible)
+                PushAppearanceToWebView();
+                if (_overlayVisible)
                 {
+                    // 録音開始が先行していた場合は、そのままアニメーション付きで追いつく
+                    await ShowOverlayWithHandshakeAsync(_transitionGeneration);
+                }
+                else
+                {
+                    if (_latestSnapshot != null)
+                        PushStateToWebView(_latestSnapshot);
                     await SuspendWebViewAsync();
                 }
             };
@@ -375,62 +384,143 @@ public sealed class VoiceOverlayForm : Form
     {
         if (!IsHandleCreated) CreateHandle();
 
-        StopFade();
-        ClampWindowToWorkArea();
+        int gen = ++_transitionGeneration;
+        _leftTcs?.TrySetResult(false);
         _overlayVisible = true;
         _miShowHide.Text = "入力ウィンドウを隠す";
 
-        bool wasVisible = base.Visible;
-        int fadeMs = FadeDurationMs;
-        double targetOp = TargetOpacity;
-
-        if (!wasVisible)
-        {
-            Opacity = fadeMs > 0 ? 0.0 : targetOp;
-        }
-
-        // ShowWithoutActivation => true のため、Visible = true + SW_SHOWNOACTIVATE でフォーカスを奪わず
-        // WinForms 内部の可視状態と WebView2 Controller の IsVisible を正しく同期する。
-        _webView.Visible = true;
-        NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
-        base.Visible = true;
-        ResumeWebView();
+        PositionBottomCenter();
         RegisterEscHotkey();
+        _ = ShowOverlayWithHandshakeAsync(gen);
+    }
 
-        if (fadeMs > 0)
+    /// <summary>
+    /// implementation.md §2: 表示より先にアニメーションを始める。
+    /// 1. Resume() → 2. {type:"prepare"} → 3. ready-to-show 待ち(最大300ms) → 4. ShowNoActivate → 5. {type:"enter"}
+    /// </summary>
+    private async Task ShowOverlayWithHandshakeAsync(int gen)
+    {
+        if (gen != _transitionGeneration || !_overlayVisible) return;
+
+        bool alreadyVisible = base.Visible;
+        ResumeWebView();
+
+        if (!alreadyVisible && _webViewReady && _webView.CoreWebView2 != null)
         {
-            StartFade(targetOp, fadeMs, onCompleted: null);
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _readyToShowTcs = tcs;
+
+            string preparePayload = JsonSerializer.Serialize(new
+            {
+                type = "prepare",
+                state = "idle",
+                fadeMs = FadeDurationMs,
+                glassOpacity = GlassOpacity,
+                hotkeyLabel = VoiceSessionController.FormatHotkey(_controller.Settings.HotkeyModifiers, _controller.Settings.HotkeyVirtualKey),
+                routeLabel = _latestSnapshot?.ShortRouteLabel ?? "Groq"
+            });
+            try
+            {
+                _ = _webView.CoreWebView2.ExecuteScriptAsync($"window.qvUpdate && window.qvUpdate({preparePayload});");
+            }
+            catch { }
+
+            var completed = await Task.WhenAny(tcs.Task, Task.Delay(300));
+            _lastPrepareHandshakeOk = completed == tcs.Task && tcs.Task.Result;
+            if (ReferenceEquals(_readyToShowTcs, tcs)) _readyToShowTcs = null;
         }
         else
         {
-            Opacity = targetOp;
+            _lastPrepareHandshakeOk = alreadyVisible;
+        }
+
+        if (gen != _transitionGeneration || !_overlayVisible) return;
+
+        // 1フレーム目が opacity:0 の準備完了後に非アクティブ表示
+        _webView.Visible = true;
+        NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
+        base.Visible = true;
+
+        if (_webViewReady && _webView.CoreWebView2 != null)
+        {
+            var snap = _latestSnapshot;
+            string enterPayload = JsonSerializer.Serialize(new
+            {
+                type = "enter",
+                state = snap?.UiState ?? "idle",
+                status = snap?.StatusMessage ?? "",
+                isError = snap?.IsError ?? false,
+                routeLabel = snap?.ShortRouteLabel ?? "Groq",
+                isLocal = snap?.IsLocalRoute ?? false,
+                hotkeyLabel = snap?.HotkeyLabel ?? VoiceSessionController.FormatHotkey(_controller.Settings.HotkeyModifiers, _controller.Settings.HotkeyVirtualKey),
+                maxSeconds = snap?.MaxSeconds ?? _controller.Settings.MaxRecordingSeconds,
+                elapsedMs = snap?.RecordingElapsedMs ?? 0,
+                showRetryCopy = snap?.ShowRetryCopy ?? false,
+                copyText = snap?.CopyText,
+                fadeMs = FadeDurationMs,
+                glassOpacity = GlassOpacity
+            });
+            try
+            {
+                _ = _webView.CoreWebView2.ExecuteScriptAsync($"window.qvUpdate && window.qvUpdate({enterPayload});");
+            }
+            catch { }
         }
     }
 
     public void HideOverlayOnly()
     {
+        int gen = ++_transitionGeneration;
+        _readyToShowTcs?.TrySetResult(false);
         _overlayVisible = false;
         _miShowHide.Text = "入力ウィンドウを表示";
         UnregisterEscHotkey();
 
-        int fadeMs = FadeDurationMs;
-        if (fadeMs <= 0 || !base.Visible || Opacity <= 0.01)
+        if (!base.Visible)
         {
-            StopFade();
             CompleteHideImmediate();
             return;
         }
 
-        StartFade(0.0, fadeMs, onCompleted: CompleteHideImmediate);
+        _ = HideOverlayWithHandshakeAsync(gen);
+    }
+
+    private async Task HideOverlayWithHandshakeAsync(int gen)
+    {
+        if (_webViewReady && !_webViewSuspended && _webView.CoreWebView2 != null)
+        {
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _leftTcs = tcs;
+
+            string leavePayload = JsonSerializer.Serialize(new
+            {
+                type = "leave",
+                fadeMs = FadeDurationMs
+            });
+            try
+            {
+                _ = _webView.CoreWebView2.ExecuteScriptAsync($"window.qvUpdate && window.qvUpdate({leavePayload});");
+            }
+            catch { }
+
+            int timeoutMs = Math.Max(320, FadeDurationMs + 180);
+            var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+            _lastLeaveHandshakeOk = completed == tcs.Task && tcs.Task.Result;
+            if (ReferenceEquals(_leftTcs, tcs)) _leftTcs = null;
+        }
+        else
+        {
+            _lastLeaveHandshakeOk = false;
+        }
+
+        if (gen != _transitionGeneration || _overlayVisible) return;
+        CompleteHideImmediate();
     }
 
     private void CompleteHideImmediate()
     {
-        // フェードアウト中に再表示された場合は隠さない
         if (_overlayVisible) return;
 
-        // 先に JS の rAF を止め、親 Form がまだ可視なうちに _webView.Visible = false にして
-        // WebView2 の CoreWebView2Controller.IsVisible = false を確実に通知する。
         PushVisibilityToWebView(false);
         _webView.Visible = false;
 
@@ -440,42 +530,7 @@ public sealed class VoiceOverlayForm : Form
             base.Visible = false;
         }
 
-        Opacity = TargetOpacity;
         _ = SuspendWebViewAsync();
-    }
-
-    private void StartFade(double targetOpacity, int durationMs, Action? onCompleted)
-    {
-        _fadeTimer.Stop();
-        _fadeStartOpacity = Opacity;
-        _fadeTargetOpacity = Math.Clamp(targetOpacity, 0.0, 1.0);
-        _fadeCurrentDurationMs = Math.Max(1, durationMs);
-        _onFadeCompleted = onCompleted;
-        _fadeStopwatch.Restart();
-        _fadeTimer.Start();
-    }
-
-    private void StopFade()
-    {
-        _fadeTimer.Stop();
-        _fadeStopwatch.Stop();
-        _onFadeCompleted = null;
-    }
-
-    private void OnFadeTimerTick(object? sender, EventArgs e)
-    {
-        double t = Math.Clamp(_fadeStopwatch.Elapsed.TotalMilliseconds / _fadeCurrentDurationMs, 0.0, 1.0);
-        // ease-out cubic で滑らかな表示・非表示
-        double eased = 1.0 - Math.Pow(1.0 - t, 3);
-        Opacity = _fadeStartOpacity + (_fadeTargetOpacity - _fadeStartOpacity) * eased;
-
-        if (t >= 1.0)
-        {
-            var done = _onFadeCompleted;
-            StopFade();
-            Opacity = _fadeTargetOpacity;
-            done?.Invoke();
-        }
     }
 
     public void HideOverlayAndInvalidate(string reason)
@@ -499,7 +554,14 @@ public sealed class VoiceOverlayForm : Form
             switch (action)
             {
                 case "ready":
+                    PushAppearanceToWebView();
                     if (_latestSnapshot != null) PushStateToWebView(_latestSnapshot);
+                    break;
+                case "ready-to-show":
+                    _readyToShowTcs?.TrySetResult(true);
+                    break;
+                case "left":
+                    _leftTcs?.TrySetResult(true);
                     break;
                 case "toggle":
                     _controller.ToggleRecording(_controller.CapturedForegroundHwnd);
@@ -532,13 +594,7 @@ public sealed class VoiceOverlayForm : Form
         _trayIcon.Text = trayTip.Length <= 63 ? trayTip : trayTip[..63];
         UpdateTrayIconVisual(snap.State, snap.IsLocalRoute);
 
-        int desiredHeight = snap.ShowRetryCopy ? RetryExpandedHeight : CompactHeight;
-        if (ClientSize.Height != desiredHeight)
-        {
-            ClientSize = new Size(CompactWidth, desiredHeight);
-            if (_overlayVisible) ClampWindowToWorkArea();
-        }
-
+        // ウィンドウサイズは 520×200 固定のまま（implementation.md §1: リサイズしない）
         if (_overlayVisible)
             PushStateToWebView(snap);
     }
@@ -551,10 +607,10 @@ public sealed class VoiceOverlayForm : Form
             string payload = JsonSerializer.Serialize(new
             {
                 type = "state",
-                state = snap.State.ToString(),
+                state = snap.UiState,
                 status = snap.StatusMessage,
                 isError = snap.IsError,
-                routeLabel = snap.RouteLabel,
+                routeLabel = snap.ShortRouteLabel,
                 isLocal = snap.IsLocalRoute,
                 costLabel = snap.CostLabel,
                 hotkeyLabel = snap.HotkeyLabel,
@@ -562,7 +618,26 @@ public sealed class VoiceOverlayForm : Form
                 elapsedMs = snap.RecordingElapsedMs,
                 showRetryCopy = snap.ShowRetryCopy,
                 copyText = snap.CopyText,
-                keepResultBox = snap.KeepResultBox
+                keepResultBox = snap.KeepResultBox,
+                fadeMs = FadeDurationMs,
+                glassOpacity = GlassOpacity
+            });
+            _ = _webView.CoreWebView2.ExecuteScriptAsync($"window.qvUpdate && window.qvUpdate({payload});");
+        }
+        catch { }
+    }
+
+    private void PushAppearanceToWebView()
+    {
+        if (!_webViewReady || _webViewSuspended || _webView.CoreWebView2 == null) return;
+        try
+        {
+            string payload = JsonSerializer.Serialize(new
+            {
+                type = "appearance",
+                fadeMs = FadeDurationMs,
+                glassOpacity = GlassOpacity,
+                hotkeyLabel = VoiceSessionController.FormatHotkey(_controller.Settings.HotkeyModifiers, _controller.Settings.HotkeyVirtualKey)
             });
             _ = _webView.CoreWebView2.ExecuteScriptAsync($"window.qvUpdate && window.qvUpdate({payload});");
         }
@@ -591,33 +666,19 @@ public sealed class VoiceOverlayForm : Form
         catch { }
     }
 
-    /// <summary>表示のたびに対象モニターの作業領域内へ収まるよう補正する（マルチモニタ・DPI対応 §3.1）。</summary>
-    private void ClampWindowToWorkArea()
+    /// <summary>カーソルがあるモニターの作業領域の下中央に固定配置する（states.md / implementation.md §1）。</summary>
+    private void PositionBottomCenter()
     {
         Screen targetScreen = Screen.FromPoint(Cursor.Position);
         Rectangle area = targetScreen.WorkingArea;
 
-        int x = _controller.Settings.WindowLeft ?? (area.Right - Width - 20);
-        int y = _controller.Settings.WindowTop ?? (area.Bottom - Height - 20);
-
-        // 記憶座標がモニター外（モニター切断・解像度変更・DPI変更）なら作業領域内に強制補正
-        Rectangle candidate = new(x, y, Width, Height);
-        bool onAnyScreen = Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(candidate));
-        if (!onAnyScreen)
-        {
-            x = area.Right - Width - 20;
-            y = area.Bottom - Height - 20;
-        }
-        else
-        {
-            Screen nearest = Screen.FromRectangle(candidate);
-            Rectangle wa = nearest.WorkingArea;
-            x = Math.Clamp(x, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - 8));
-            y = Math.Clamp(y, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - Height - 8));
-        }
-
+        // 内側の .dock { bottom: 24px } と合わせて .shell の下辺が作業領域下端から厳密に 32px 上になる
+        int x = area.Left + (area.Width - Width) / 2;
+        int y = area.Bottom - Height - 8;
         Location = new Point(x, y);
     }
+
+    private void ClampWindowToWorkArea() => PositionBottomCenter();
 
     private void RegisterConfiguredHotkey(bool notifyOnFailure)
     {
@@ -670,8 +731,7 @@ public sealed class VoiceOverlayForm : Form
         {
             _controller.ApplySettings(_controller.Settings);
             RegisterConfiguredHotkey(notifyOnFailure: true);
-            if (_overlayVisible && !_fadeTimer.Enabled)
-                Opacity = TargetOpacity;
+            PushAppearanceToWebView();
         }
         if (_overlayVisible) RegisterEscHotkey();
     }
@@ -795,41 +855,35 @@ public sealed class VoiceOverlayForm : Form
         bool initSuspended = await SuspendWebViewAsync();
         sb.AppendLine($"InitialTrySuspend={initSuspended} (CoreIsSuspended={_webView.CoreWebView2?.IsSuspended})");
 
-        // 非アクティブ表示＋フェードイン検証
+        // 非アクティブ表示＋prepare/enter ハンドシェイク検証（implementation.md §1, §2）
         IntPtr fgBefore = NativeMethods.GetForegroundWindow();
         ShowOverlayNoActivate();
-        await Task.Delay(Math.Max(260, FadeDurationMs + 120));
+        await Task.Delay(450);
         IntPtr fgAfter = NativeMethods.GetForegroundWindow();
         bool focusStolen = fgAfter == Handle && fgBefore != Handle;
-        sb.AppendLine($"CompactSize={ClientSize.Width}x{ClientSize.Height}");
+        sb.AppendLine($"CanvasSize={ClientSize.Width}x{ClientSize.Height}");
         sb.AppendLine($"WebViewTransparentBg={_webView.DefaultBackgroundColor.A == 0}");
-        sb.AppendLine($"FadeInOpacity={Opacity:F2} (Target={TargetOpacity:F2}, FadeMs={FadeDurationMs})");
+        sb.AppendLine($"FormOpacityFixed={Opacity:F2} (GlassAlpha={GlassOpacity:F2}, FadeMs={FadeDurationMs})");
+        sb.AppendLine($"PrepareHandshakeReady={_lastPrepareHandshakeOk}");
         sb.AppendLine($"NoActivateFocusPreserved={!focusStolen} (before=0x{fgBefore:X}, after=0x{fgAfter:X}, self=0x{Handle:X})");
         sb.AppendLine($"ResumedOnShow={!_webViewSuspended} (CoreIsSuspended={_webView.CoreWebView2?.IsSuspended}, ResumeErr={_lastResumeError ?? "none"})");
 
-        // フェードアウト＋再休止検証
+        // 消滅 leave/left ハンドシェイク＋再休止検証
         HideOverlayOnly();
-        await Task.Delay(Math.Max(150, FadeDurationMs + 120));
-        bool hiddenAfterFade = !base.Visible;
+        await Task.Delay(Math.Max(420, FadeDurationMs + 260));
+        bool hiddenAfterLeave = !base.Visible;
         bool reSuspended = await SuspendWebViewAsync();
-        sb.AppendLine($"HiddenAfterFadeOut={hiddenAfterFade}");
+        sb.AppendLine($"LeaveHandshakeLeft={_lastLeaveHandshakeOk}");
+        sb.AppendLine($"HiddenAfterLeave={hiddenAfterLeave}");
         sb.AppendLine($"ReSuspendedOnHide={reSuspended} (CoreIsSuspended={_webView.CoreWebView2?.IsSuspended})");
 
-        // フェード 0ms（無効）の即時切替検証
-        int origFade = _controller.Settings.OverlayFadeDurationMs;
-        _controller.Settings.OverlayFadeDurationMs = 0;
-        ShowOverlayNoActivate();
-        bool instantShowOk = base.Visible && Math.Abs(Opacity - TargetOpacity) < 0.02;
-        HideOverlayOnly();
-        bool instantHideOk = !base.Visible;
-        _controller.Settings.OverlayFadeDurationMs = origFade;
-        sb.AppendLine($"InstantFadeZeroOk={instantShowOk && instantHideOk}");
-
-        // 自動ペースト安全性検証（x64 INPUT サイズ = 40、貼り付け先なしで例外なく false）
+        // 自動ペースト・LLM整文・開始音安全性検証
         bool noTargetPaste = await AutoPasteSender.TryPasteToWindowAsync(IntPtr.Zero, Handle);
         sb.AppendLine($"AutoPasteDefaultOn={_controller.Settings.AutoPasteAfterCopy}");
         sb.AppendLine($"AutoPasteInputStructSize={AutoPasteSender.InputStructSize}");
         sb.AppendLine($"AutoPasteNoTargetSafe={!noTargetPaste}");
+        sb.AppendLine($"LlmRefineEnabled={_controller.Settings.EnableLlmRefine}");
+        sb.AppendLine($"PlayStartSound={_controller.Settings.PlayStartSound}");
 
         using var proc = Process.GetCurrentProcess();
         proc.Refresh();
@@ -840,11 +894,32 @@ public sealed class VoiceOverlayForm : Form
         return sb.ToString();
     }
 
+    public async Task<string> RunPasteVerifyAsync(string hwndDecOrHex, string text)
+    {
+        var sb = new System.Text.StringBuilder();
+        long raw = hwndDecOrHex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            ? Convert.ToInt64(hwndDecOrHex[2..], 16)
+            : long.Parse(hwndDecOrHex);
+        IntPtr targetHwnd = new(raw);
+
+        ShowOverlayNoActivate();
+        await Task.Delay(350);
+
+        var (copied, err) = await ClipboardWriter.TrySetTextWithRetryAsync(text, excludeFromHistoryAndCloud: false);
+        sb.AppendLine($"Copied={copied} (Err={err ?? "none"})");
+
+        bool pasted = await AutoPasteSender.TryPasteToWindowAsync(targetHwnd, Handle, maxForegroundWaitMs: 300);
+        sb.AppendLine($"Pasted={pasted}");
+        HideOverlayOnly();
+        await Task.Delay(350);
+        sb.AppendLine($"OverlayVisibleAfterHide={base.Visible}");
+        return sb.ToString();
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            _fadeTimer.Dispose();
             _fullscreenCheckTimer.Dispose();
             _deviceWatcher.Dispose();
             if (IsHandleCreated)

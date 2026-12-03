@@ -32,11 +32,13 @@ public sealed class SettingsForm : Form
 
     private readonly TextBox _txtDictionary = new() { Multiline = true, Width = 380, Height = 56, ScrollBars = ScrollBars.Vertical };
     private readonly CheckBox _chkAutoPaste = new() { Text = "コピー後に元のウィンドウへ自動貼り付け (Ctrl+V)", AutoSize = true };
-    private readonly NumericUpDown _numOpacityPercent = new() { Minimum = 30, Maximum = 100, Increment = 5, Width = 90 };
-    private readonly NumericUpDown _numFadeDurationMs = new() { Minimum = 0, Maximum = 1000, Increment = 25, Width = 90 };
+    private readonly NumericUpDown _numOpacityPercent = new() { Minimum = 60, Maximum = 100, Increment = 5, Width = 90 };
+    private readonly NumericUpDown _numFadeDurationMs = new() { Minimum = 0, Maximum = 400, Increment = 20, Width = 90 };
+    private readonly CheckBox _chkLlmRefine = new() { Text = "LLM整文を有効にする（文脈誤変換・句読点の軽量補正／予算80%で自動停止）", AutoSize = true };
+    private readonly TextBox _txtGroqLlmModel = new() { Width = 240 };
     private readonly CheckBox _chkPostProcess = new() { Text = "ローカルのルールベース整形を有効にする", AutoSize = true };
     private readonly CheckBox _chkRemoveFillers = new() { Text = "フィラー（「えー」「あのー」等）を除去する", AutoSize = true };
-    private readonly CheckBox _chkStartSound = new() { Text = "録音開始時に短い効果音を鳴らす", AutoSize = true };
+    private readonly CheckBox _chkStartSound = new() { Text = "録音開始時にソフトな開始音を鳴らす（既定OFF）", AutoSize = true };
     private readonly CheckBox _chkExcludeClipHistory = new() { Text = "クリップボード履歴 (Win+V) / クラウド同期から除外する", AutoSize = true };
 
     private readonly CheckBox _chkModCtrl = new() { Text = "Ctrl", AutoSize = true };
@@ -100,7 +102,7 @@ public sealed class SettingsForm : Form
         {
             AutoSize = true,
             ForeColor = Color.DarkSlateBlue,
-            Text = $"当月 ({usage.YearMonth}) 実績: クラウド {usage.CloudRequestCount}回 / {usage.CloudAudioSeconds:F1}秒 / 推定 ¥{usage.EstimatedCostJpy:F2}\n" +
+            Text = $"当月 ({usage.YearMonth}) 実績: クラウドSTT {usage.CloudRequestCount}回 / {usage.CloudAudioSeconds:F1}秒 | LLM整文 {usage.LlmRequestCount}回 | 推定合計 ¥{usage.EstimatedCostJpy:F2}\n" +
                    $"ローカル: {usage.LocalRequestCount}回（うち自動フォールバック {usage.LocalFallbackCount}回）\n" +
                    "※ 安全のため、各プロバイダーのダッシュボード側でも月額ハードリミット（上限設定）を設定してください。"
         };
@@ -142,6 +144,8 @@ public sealed class SettingsForm : Form
         t3.Controls.Add(_chkAutoPaste, 0, r3); t3.SetColumnSpan(_chkAutoPaste, 2); r3++;
         AddRow(t3, ref r3, "オーバーレイ不透明度 (%)", _numOpacityPercent);
         AddRow(t3, ref r3, "フェード時間 (ms / 0で無効)", _numFadeDurationMs);
+        t3.Controls.Add(_chkLlmRefine, 0, r3); t3.SetColumnSpan(_chkLlmRefine, 2); r3++;
+        AddRow(t3, ref r3, "LLM整文モデル (Groq)", _txtGroqLlmModel);
         t3.Controls.Add(_chkPostProcess, 0, r3); t3.SetColumnSpan(_chkPostProcess, 2); r3++;
         t3.Controls.Add(_chkRemoveFillers, 0, r3); t3.SetColumnSpan(_chkRemoveFillers, 2); r3++;
         t3.Controls.Add(_chkStartSound, 0, r3); t3.SetColumnSpan(_chkStartSound, 2); r3++;
@@ -229,8 +233,10 @@ public sealed class SettingsForm : Form
 
         _txtDictionary.Text = _settings.UserDictionary;
         _chkAutoPaste.Checked = _settings.AutoPasteAfterCopy;
-        _numOpacityPercent.Value = Math.Clamp(_settings.OverlayOpacityPercent, 30, 100);
-        _numFadeDurationMs.Value = Math.Clamp(_settings.OverlayFadeDurationMs, 0, 1000);
+        _numOpacityPercent.Value = Math.Clamp(_settings.OverlayOpacityPercent, 60, 100);
+        _numFadeDurationMs.Value = Math.Clamp(_settings.OverlayFadeDurationMs, 0, 400);
+        _chkLlmRefine.Checked = _settings.EnableLlmRefine;
+        _txtGroqLlmModel.Text = _settings.GroqLlmModel;
         _chkPostProcess.Checked = _settings.EnableLocalPostProcess;
         _chkRemoveFillers.Checked = _settings.RemoveFillers;
         _chkStartSound.Checked = _settings.PlayStartSound;
@@ -281,6 +287,8 @@ public sealed class SettingsForm : Form
         _settings.AutoPasteAfterCopy = _chkAutoPaste.Checked;
         _settings.OverlayOpacityPercent = (int)_numOpacityPercent.Value;
         _settings.OverlayFadeDurationMs = (int)_numFadeDurationMs.Value;
+        _settings.EnableLlmRefine = _chkLlmRefine.Checked;
+        _settings.GroqLlmModel = string.IsNullOrWhiteSpace(_txtGroqLlmModel.Text) ? "openai/gpt-oss-20b" : _txtGroqLlmModel.Text.Trim();
         _settings.EnableLocalPostProcess = _chkPostProcess.Checked;
         _settings.RemoveFillers = _chkRemoveFillers.Checked;
         _settings.PlayStartSound = _chkStartSound.Checked;

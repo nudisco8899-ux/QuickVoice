@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -5,13 +6,21 @@ namespace QuickVoice.Host.Win32;
 
 /// <summary>
 /// クリップボードコピー後に、記録済みの元フォアグラウンドウィンドウへ Ctrl+V を安全に送信する。
-/// 貼り付け先が存在しない・非表示・切替不可・送信失敗などの場合は false を返し、
-/// エラー扱いにせず「コピーのみ」で正常終了させる。
+/// - オーバーレイが完全に非表示になるまで待機する。
+/// - 対象ウィンドウを SetForegroundWindow（必要時は AttachThreadInput を併用）で前面化し、
+///   GetForegroundWindow が対象と一致するまで最大 300ms 待機する（Windows 11 ストア版メモ帳対応）。
+/// - 貼り付け先が存在しない・非表示・前面化失敗・送信失敗時は false を返し、
+///   エラー扱いにせず「コピーのみ」で正常終了させる。
 /// </summary>
 public static class AutoPasteSender
 {
     private const uint INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint MAPVK_VK_TO_VSC = 0;
+    private const uint GA_ROOT = 2;
+    private const uint PM_NOREMOVE = 0x0000;
+    private const int SW_RESTORE = 9;
+
     private const ushort VK_CONTROL = 0x11;
     private const ushort VK_V = 0x56;
     private const int VK_SHIFT = 0x10;
@@ -46,29 +55,34 @@ public static class AutoPasteSender
         return true;
     }
 
-    public static async Task<bool> TryPasteToWindowAsync(IntPtr targetHwnd, IntPtr selfHwnd)
+    public static async Task<bool> TryPasteToWindowAsync(
+        IntPtr targetHwnd,
+        IntPtr selfHwnd,
+        int maxForegroundWaitMs = 300,
+        bool waitUntilSelfHidden = false)
     {
         try
         {
             if (!IsValidPasteTarget(targetHwnd, selfHwnd))
                 return false;
 
-            // クリップボード反映とホットキー解放待ち
+            // 1. 明示要求時のみオーバーレイ非表示完了まで待機（WS_EX_NOACTIVATE オーバーレイは確定表示中もフォーカスを奪わない）
+            if (waitUntilSelfHidden)
+                await WaitUntilWindowHiddenAsync(selfHwnd, maxWaitMs: 600).ConfigureAwait(false);
+
+            // 2. ホットキーの修飾キー（Alt/Shift/Win）が離されるのを待機
             await WaitForModifierReleaseAsync(maxWaitMs: 250).ConfigureAwait(false);
+
+            // 3. 対象ウィンドウを確実に前面化（必要に応じて AttachThreadInput を併用）し、最大 300ms 一致待ち
+            bool focused = await EnsureForegroundAsync(targetHwnd, maxForegroundWaitMs).ConfigureAwait(false);
+            if (!focused)
+                return false;
+
+            // WinUI 3（Windows 11 ストア版メモ帳）のフォーカス・クリップボード受領安定化待ち
             await Task.Delay(35).ConfigureAwait(false);
 
-            IntPtr currentFg = NativeMethods.GetForegroundWindow();
-            if (currentFg != targetHwnd)
-            {
-                if (!SetForegroundWindow(targetHwnd))
-                    return false;
-
-                await Task.Delay(35).ConfigureAwait(false);
-                if (NativeMethods.GetForegroundWindow() != targetHwnd)
-                    return false;
-            }
-
-            return SendCtrlV();
+            // 4. スキャンコード付きで Ctrl+V を段階送信（WinUI 3 / RichEditD2DPT でも確実に取りこぼさない）
+            return await SendCtrlVReliableAsync().ConfigureAwait(false);
         }
         catch
         {
@@ -77,19 +91,133 @@ public static class AutoPasteSender
         }
     }
 
-    public static bool SendCtrlV()
+    private static async Task WaitUntilWindowHiddenAsync(IntPtr selfHwnd, int maxWaitMs)
     {
-        var inputs = new INPUT[4];
-        inputs[0] = MakeKeyInput(VK_CONTROL, keyUp: false);
-        inputs[1] = MakeKeyInput(VK_V, keyUp: false);
-        inputs[2] = MakeKeyInput(VK_V, keyUp: true);
-        inputs[3] = MakeKeyInput(VK_CONTROL, keyUp: true);
-
-        uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-        return sent == inputs.Length;
+        if (selfHwnd == IntPtr.Zero) return;
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < maxWaitMs && IsWindowVisible(selfHwnd))
+        {
+            await Task.Delay(15).ConfigureAwait(false);
+        }
     }
 
-    private static INPUT MakeKeyInput(ushort vk, bool keyUp) => new()
+    private static async Task<bool> EnsureForegroundAsync(IntPtr targetHwnd, int maxWaitMs)
+    {
+        IntPtr targetRoot = GetRootOrSelf(targetHwnd);
+        if (IsTargetForeground(targetHwnd, targetRoot))
+            return true;
+
+        // まずは通常の SetForegroundWindow を試行
+        TryBringToForeground(targetHwnd, useAttachThreadInput: false);
+
+        var sw = Stopwatch.StartNew();
+        bool retriedWithAttach = false;
+
+        while (sw.ElapsedMilliseconds < maxWaitMs)
+        {
+            if (IsTargetForeground(targetHwnd, targetRoot))
+                return true;
+
+            // 45ms 経っても前面化が弾かれている場合は AttachThreadInput を併用して再試行
+            if (!retriedWithAttach && sw.ElapsedMilliseconds >= 45)
+            {
+                retriedWithAttach = true;
+                TryBringToForeground(targetHwnd, useAttachThreadInput: true);
+            }
+
+            await Task.Delay(15).ConfigureAwait(false);
+        }
+
+        return IsTargetForeground(targetHwnd, targetRoot);
+    }
+
+    private static bool IsTargetForeground(IntPtr targetHwnd, IntPtr targetRoot)
+    {
+        IntPtr fg = NativeMethods.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        if (fg == targetHwnd) return true;
+        return targetRoot != IntPtr.Zero && GetRootOrSelf(fg) == targetRoot;
+    }
+
+    private static IntPtr GetRootOrSelf(IntPtr hwnd)
+    {
+        IntPtr root = GetAncestor(hwnd, GA_ROOT);
+        return root != IntPtr.Zero ? root : hwnd;
+    }
+
+    private static void TryBringToForeground(IntPtr targetHwnd, bool useAttachThreadInput)
+    {
+        if (IsIconic(targetHwnd))
+            ShowWindow(targetHwnd, SW_RESTORE);
+
+        if (!useAttachThreadInput)
+        {
+            SetForegroundWindow(targetHwnd);
+            return;
+        }
+
+        // ThreadPool スレッドには Win32 メッセージキューが無いため、AttachThreadInput 前にキューを確実に生成する
+        PeekMessage(out _, IntPtr.Zero, 0, 0, PM_NOREMOVE);
+
+        uint currentThreadId = GetCurrentThreadId();
+        IntPtr currentFg = NativeMethods.GetForegroundWindow();
+        uint fgThreadId = currentFg != IntPtr.Zero ? GetWindowThreadProcessId(currentFg, out _) : 0;
+        uint targetThreadId = GetWindowThreadProcessId(targetHwnd, out _);
+
+        bool attachedToFg = false;
+        bool attachedToTarget = false;
+
+        try
+        {
+            if (fgThreadId != 0 && fgThreadId != currentThreadId)
+                attachedToFg = AttachThreadInput(currentThreadId, fgThreadId, true);
+
+            if (targetThreadId != 0 && targetThreadId != currentThreadId && targetThreadId != fgThreadId)
+                attachedToTarget = AttachThreadInput(currentThreadId, targetThreadId, true);
+
+            BringWindowToTop(targetHwnd);
+            SetForegroundWindow(targetHwnd);
+        }
+        finally
+        {
+            if (attachedToTarget)
+                AttachThreadInput(currentThreadId, targetThreadId, false);
+            if (attachedToFg)
+                AttachThreadInput(currentThreadId, fgThreadId, false);
+        }
+    }
+
+    public static async Task<bool> SendCtrlVReliableAsync()
+    {
+        ushort ctrlScan = (ushort)MapVirtualKey(VK_CONTROL, MAPVK_VK_TO_VSC);
+        ushort vScan = (ushort)MapVirtualKey(VK_V, MAPVK_VK_TO_VSC);
+
+        int size = Marshal.SizeOf<INPUT>();
+
+        if (SendInput(1, new[] { MakeKeyInput(VK_CONTROL, ctrlScan, keyUp: false) }, size) != 1)
+            return false;
+
+        try
+        {
+            await Task.Delay(15).ConfigureAwait(false);
+            if (SendInput(1, new[] { MakeKeyInput(VK_V, vScan, keyUp: false) }, size) != 1)
+                return false;
+
+            await Task.Delay(15).ConfigureAwait(false);
+            if (SendInput(1, new[] { MakeKeyInput(VK_V, vScan, keyUp: true) }, size) != 1)
+                return false;
+
+            await Task.Delay(15).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            // Ctrl キーが押しっぱなしにならないよう必ず解放する
+            SendInput(1, new[] { MakeKeyInput(VK_CONTROL, ctrlScan, keyUp: true) }, size);
+        }
+    }
+
+    private static INPUT MakeKeyInput(ushort vk, ushort scan, bool keyUp) => new()
     {
         type = INPUT_KEYBOARD,
         u = new InputUnion
@@ -97,7 +225,7 @@ public static class AutoPasteSender
             ki = new KEYBDINPUT
             {
                 wVk = vk,
-                wScan = 0,
+                wScan = scan,
                 dwFlags = keyUp ? KEYEVENTF_KEYUP : 0,
                 time = 0,
                 dwExtraInfo = IntPtr.Zero
@@ -135,10 +263,49 @@ public static class AutoPasteSender
     private static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+
+    [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public UIntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);

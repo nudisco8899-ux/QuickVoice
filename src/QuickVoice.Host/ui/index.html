@@ -1,362 +1,852 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QuickVoice</title>
+  <link rel="stylesheet" href="tokens.css" />
   <style>
     :root {
-      --card-bg: rgba(18, 21, 29, 0.90);
-      --surface: rgba(30, 36, 50, 0.85);
-      --surface-2: rgba(42, 49, 67, 0.90);
-      --border: rgba(255, 255, 255, 0.14);
-      --text: #f1f5fb;
-      --muted: #a2aec4;
-      --accent: #3b82f6;
-      --danger: #ef4444;
-      --success: #22c55e;
-      --warn: #f59e0b;
+      --glass-rgb: 19, 21, 26;
+      --glass-alpha: var(--glass-default, 0.90);
+      --dur-swap: 180ms;
     }
-    * { box-sizing: border-box; user-select: none; }
+    [data-theme="light"] {
+      --glass-rgb: 246, 247, 249;
+    }
+
+    * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
-      background: transparent;
-      color: var(--text);
-      font-family: "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
-      font-size: 12px;
       overflow: hidden;
+      background: transparent;
+      font-family: var(--font-ui, system-ui);
+      color: var(--ink-100);
+      user-select: none;
+      pointer-events: none;
+      -webkit-font-smoothing: antialiased;
     }
-    .card {
+
+    /* 固定サイズ 520×200 透明キャンバスの下中央に固定。高さ変化時は上辺だけが伸びる */
+    .dock {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    /* ───── 形を持つ唯一の要素（display は一切切り替えない） ───── */
+    .shell {
+      position: relative;
+      overflow: hidden;
+      width: var(--w);
+      height: var(--h);
+      border-radius: var(--r);
+      padding: var(--space-3, 12px) var(--space-4, 16px);
+      background: rgba(var(--glass-rgb), var(--glass-alpha));
+      border: 1px solid var(--glass-edge);
+      box-shadow: var(--shadow-overlay);
+      transform-origin: 50% 100%;
       display: flex;
       flex-direction: column;
-      height: 100%;
-      padding: 8px 10px;
-      gap: 6px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--card-bg);
+      pointer-events: auto;
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      transition:
+        width var(--dur-morph, 420ms) var(--ease-morph, cubic-bezier(.22,.9,.24,1)),
+        height var(--dur-morph, 420ms) var(--ease-morph, cubic-bezier(.22,.9,.24,1)),
+        border-radius var(--dur-morph, 420ms) var(--ease-morph, cubic-bezier(.22,.9,.24,1)),
+        opacity var(--dur-swap, 180ms) var(--ease-swap, cubic-bezier(.33,0,.2,1)),
+        transform 320ms var(--ease-morph, cubic-bezier(.22,.9,.24,1));
     }
-    .header {
+
+    .shell[data-state="idle"]         { --w: 196px; --h: 44px;  --r: var(--radius-pill, 999px); cursor: pointer; }
+    .shell[data-state="recording"]    { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); cursor: pointer; }
+    .shell[data-state="transcribing"] { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
+    .shell[data-state="commit"]       { --w: 448px; --h: 136px; --r: var(--radius-lg, 26px); }
+    .shell[data-state="error"]        { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
+
+    /* prepare 時の初期姿勢（1フレーム目にアニメーション前の姿を見せない） */
+    .shell.no-transition {
+      transition: none !important;
+    }
+    .shell.hidden {
+      opacity: 0;
+      transform: translateY(12px) scale(.94);
+    }
+    .shell.hidden .row,
+    .shell.hidden .reveal {
+      opacity: 0;
+    }
+
+    /* 消滅アニメーション（motion.md §2: 中身 100ms, 本体 opacity dur-swap*0.8, transform 220ms ease-exit） */
+    .shell.leaving {
+      opacity: 0;
+      transform: translateY(8px) scale(.96);
+      transition:
+        width var(--dur-morph, 420ms) var(--ease-morph),
+        height var(--dur-morph, 420ms) var(--ease-morph),
+        border-radius var(--dur-morph, 420ms) var(--ease-morph),
+        opacity calc(var(--dur-swap, 180ms) * 0.8) var(--ease-exit, cubic-bezier(.4,0,1,1)),
+        transform 220ms var(--ease-exit, cubic-bezier(.4,0,1,1));
+    }
+    .shell.leaving .row,
+    .shell.leaving .reveal {
+      opacity: 0;
+      transition: opacity 100ms var(--ease-exit, cubic-bezier(.4,0,1,1));
+    }
+
+    .row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px;
+      gap: var(--space-3, 12px);
+      height: 20px;
+      flex: 0 0 auto;
+      opacity: 1;
+      transition:
+        height var(--dur-morph, 420ms) var(--ease-morph),
+        opacity 140ms var(--ease-swap) 60ms;
     }
-    .title-wrap {
+    .shell[data-state="recording"] .row,
+    .shell[data-state="transcribing"] .row,
+    .shell[data-state="error"] .row { height: 52px; }
+    .shell[data-state="commit"] .row { height: 24px; }
+
+    /* ホバー時のみ現れる控えめな補助操作（設定・閉じる：絵文字なし線画SVG） */
+    .hover-tools {
+      position: absolute;
+      top: 6px;
+      right: 10px;
       display: flex;
       align-items: center;
-      gap: 6px;
-      min-width: 0;
+      gap: 4px;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-2px);
+      transition: opacity 120ms var(--ease-exit), transform 120ms var(--ease-exit), visibility 0s linear 120ms;
+      z-index: 4;
     }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--muted);
-      flex-shrink: 0;
-      transition: background 0.15s ease;
+    .shell:not([data-state="idle"]):hover .hover-tools {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+      transition: opacity 140ms var(--ease-swap) 40ms, transform 140ms var(--ease-swap) 40ms, visibility 0s linear 40ms;
     }
-    .dot.recording { background: var(--danger); box-shadow: 0 0 7px rgba(239,68,68,0.85); }
-    .dot.transcribing { background: var(--warn); box-shadow: 0 0 7px rgba(245,158,11,0.75); }
-    .dot.commit { background: var(--success); }
-    .title { font-weight: 700; font-size: 12px; letter-spacing: 0.02em; }
-    .badge {
-      font-size: 10px;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: var(--surface-2);
-      color: var(--muted);
-      border: 1px solid var(--border);
+    .tool-btn {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: var(--radius-xs, 6px);
+      background: transparent;
+      color: var(--ink-45);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background var(--dur-instant, 90ms) var(--ease-swap), color var(--dur-instant, 90ms) var(--ease-swap), transform 60ms var(--ease-swap);
+    }
+    .tool-btn:hover { background: var(--glass-300); color: var(--ink-100); }
+    .tool-btn:active { transform: scale(.97); }
+    .tool-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+
+    /* 先頭グリフ：同じ座標で交代する */
+    .lead { position: relative; width: 20px; height: 20px; flex: 0 0 20px; }
+    .gl {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      opacity: 0;
+      visibility: hidden;
+      transform: scale(.6);
+      transition: opacity 100ms var(--ease-exit, ease), transform 100ms var(--ease-exit, ease), visibility 0s linear 100ms;
+    }
+    .gl.on {
+      opacity: 1;
+      visibility: visible;
+      transform: scale(1);
+      transition: opacity 160ms var(--ease-swap, ease) 80ms, transform 160ms var(--ease-swap, ease) 80ms, visibility 0s linear 80ms;
+    }
+    .gl-mic   { color: var(--ink-70); }
+    .gl-check { color: var(--signal-done); }
+    .gl-warn  { color: var(--signal-error); }
+
+    .gl-check .tick {
+      stroke-dasharray: 22;
+      stroke-dashoffset: 22;
+    }
+    .gl-check.on .tick {
+      stroke-dashoffset: 0;
+      transition: stroke-dashoffset 260ms var(--ease-morph, cubic-bezier(.22,.9,.24,1)) 80ms;
+    }
+
+    .gl-dot::after {
+      content: "";
+      display: block;
+      width: 10px;
+      height: 10px;
+      border-radius: var(--radius-pill, 999px);
+      background: var(--signal-live);
+      transition: background var(--dur-instant, 90ms) var(--ease-swap);
+    }
+    .shell[data-state="recording"] .gl-dot::after {
+      animation: livePulse 1600ms ease-in-out infinite;
+    }
+    .shell[data-state="transcribing"] .gl-dot::after {
+      background: var(--signal-think);
+      animation: none;
+    }
+    @keyframes livePulse { 0%,100% { transform: scale(1); opacity: 1 } 50% { transform: scale(.84); opacity: .6 } }
+
+    .ring {
+      position: absolute;
+      inset: -8px;
+      border-radius: var(--radius-pill, 999px);
+      border: 1.5px solid var(--voice-200);
+      opacity: 0;
+    }
+    .shell[data-state="idle"]:not(.hidden) .ring {
+      animation: breathe var(--dur-breath, 2400ms) ease-in-out infinite;
+    }
+    .shell[data-state="idle"]:not(.hidden) .gl-mic svg {
+      animation: breatheGlyph var(--dur-breath, 2400ms) ease-in-out infinite;
+    }
+    @keyframes breathe { 0%,100% { opacity: 0; transform: scale(.9) } 50% { opacity: .35; transform: scale(1.06) } }
+    @keyframes breatheGlyph { 0%,100% { transform: scale(1) } 50% { transform: scale(1.045) } }
+
+    /* 中央：レイヤーをクロスフェード（旧 120ms / 新 delay 90ms 200ms） */
+    .center { position: relative; flex: 1 1 auto; height: 100%; min-width: 0; }
+    .lyr {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(6px);
+      transition: opacity 120ms var(--ease-exit, ease), transform 120ms var(--ease-exit, ease), visibility 0s linear 120ms;
+    }
+    .lyr.exiting {
+      transform: translateY(-6px);
+    }
+    .lyr.on {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+      transition: opacity 200ms var(--ease-swap, ease) 90ms, transform 200ms var(--ease-swap, ease) 90ms, visibility 0s linear 90ms;
+    }
+
+    .lyr-hint { color: var(--ink-70); gap: 3px; }
+    .kbd {
+      padding: 2px 6px;
+      border-radius: var(--radius-xs, 6px);
+      background: var(--glass-200);
+      border: 1px solid var(--glass-edge);
+      color: var(--ink-70);
       white-space: nowrap;
     }
-    .badge.cloud { color: #93c5fd; border-color: rgba(59, 130, 246, 0.45); }
-    .badge.local { color: #86efac; border-color: rgba(34, 197, 94, 0.45); }
-    .header-btns {
-      display: flex;
-      align-items: center;
-      gap: 2px;
-      flex-shrink: 0;
-    }
-    .icon-btn {
-      background: transparent;
-      border: 1px solid transparent;
-      color: var(--muted);
-      border-radius: 5px;
-      padding: 1px 5px;
-      cursor: pointer;
-      font-size: 12px;
-      line-height: 1.2;
-    }
-    .icon-btn:hover { background: var(--surface-2); color: var(--text); }
+    .plus { color: var(--ink-45); font-size: 11px; }
 
-    .meter-wrap {
+    /* 録音中の波形（32本、幅4px、間隔4px、角丸2px、voice-500一色、CSS height transitionなし） */
+    .wave {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--space-1, 4px);
+      height: 48px;
     }
-    .meter-track {
-      flex: 1;
-      height: 7px;
-      background: var(--surface);
-      border-radius: 999px;
-      overflow: hidden;
-      border: 1px solid var(--border);
+    .wave i {
+      display: block;
+      width: 4px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--voice-500);
+      transform-origin: 50% 50%;
     }
-    .meter-bar {
-      width: 0%;
-      height: 100%;
-      background: linear-gradient(90deg, #3b82f6, #22c55e 65%, #ef4444);
-      transition: width 0.06s linear;
+    .wave.silent i {
+      background: var(--track);
+      transition: background var(--dur-swap, 180ms) var(--ease-swap);
     }
-    .timer {
-      font-variant-numeric: tabular-nums;
-      color: var(--muted);
-      font-size: 11px;
-      min-width: 36px;
-      text-align: right;
+    .wave.entering i {
+      animation: barRise 180ms var(--ease-morph) backwards;
     }
-    .status {
-      font-size: 11px;
-      color: var(--muted);
-      min-height: 15px;
-      line-height: 1.35;
+    .wave.collapsing i {
+      transition: height 180ms var(--ease-swap), opacity 180ms var(--ease-swap);
+    }
+    @keyframes barRise {
+      from { transform: scaleY(0); }
+      to   { transform: scaleY(1); }
+    }
+
+    .st-label {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .status.error { color: #fca5a5; }
-    .status.ok { color: #86efac; }
+    .lyr-think .st-label { color: var(--signal-think); }
+    .lyr-done  .st-label { color: var(--signal-done); }
+    .lyr-done.copy-err .st-label { color: var(--signal-error); }
+    .lyr-err   .st-label { color: var(--signal-error); }
 
-    .result-box {
-      display: none;
-      flex-direction: column;
-      gap: 4px;
-      padding: 6px 8px;
-      border-radius: 6px;
-      background: var(--surface);
-      border: 1px solid var(--border);
+    /* 認識中：畳んだ線の上を 3 点が流れる（フォールバック中も止めない） */
+    .thinkline {
+      position: relative;
+      width: 140px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--track);
+      margin-right: 10px;
+      flex: 0 0 auto;
     }
-    .result-box.visible { display: flex; }
+    .thinkline i {
+      position: absolute;
+      top: -1px;
+      width: 6px;
+      height: 6px;
+      border-radius: var(--radius-pill, 999px);
+      background: var(--signal-think);
+      opacity: 0;
+    }
+    .shell[data-state="transcribing"]:not(.hidden) .thinkline i {
+      animation: travel 1200ms linear infinite;
+    }
+    .thinkline i:nth-child(2) { animation-delay: 160ms; }
+    .thinkline i:nth-child(3) { animation-delay: 320ms; }
+    @keyframes travel { 0% { left: 0; opacity: 0 } 15% { opacity: 1 } 85% { opacity: 1 } 100% { left: 134px; opacity: 0 } }
+
+    /* 末尾 */
+    .tail { position: relative; flex: 0 0 auto; min-width: 68px; height: 22px; }
+    .tl {
+      position: absolute;
+      right: 0;
+      top: 2px;
+      white-space: nowrap;
+      color: var(--ink-45);
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(4px);
+      transition: opacity 120ms var(--ease-exit, ease), transform 120ms var(--ease-exit, ease), visibility 0s linear 120ms;
+    }
+    .tl.on {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+      transition: opacity 180ms var(--ease-swap, ease) 90ms, transform 180ms var(--ease-swap, ease) 90ms, visibility 0s linear 90ms;
+    }
+    .tl-timer { color: var(--ink-70); font-variant-numeric: tabular-nums; }
+    .tl-badge {
+      padding: 2px 8px;
+      border-radius: var(--radius-pill, 999px);
+      background: var(--glass-200);
+      border: 1px solid var(--glass-edge);
+      color: var(--ink-70);
+      top: 0;
+    }
+    .tl-badge.swapping {
+      opacity: 0 !important;
+      transform: translateY(4px) !important;
+      transition: opacity 90ms var(--ease-exit), transform 90ms var(--ease-exit) !important;
+    }
+    .tl-action {
+      padding: 2px 9px;
+      border-radius: var(--radius-xs, 6px);
+      border: 1px solid var(--glass-edge);
+      background: var(--glass-200);
+      color: var(--signal-error);
+      cursor: pointer;
+      top: -1px;
+      font: inherit;
+      transition: background var(--dur-instant, 90ms) var(--ease-swap), transform 60ms var(--ease-swap), opacity 180ms var(--ease-swap) 90ms;
+    }
+    .tl-action:hover { background: var(--glass-300); }
+    .tl-action:active { transform: scale(.97); }
+    .tl-action:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+
+    /* 認識結果（確定状態：16px、2行ぶん 74px 固定確保、3行以上は内側スクロール） */
+    .reveal {
+      max-height: 0;
+      opacity: 0;
+      overflow: hidden;
+      margin-top: 0;
+      transition:
+        max-height var(--dur-reveal, 320ms) var(--ease-morph, ease) 80ms,
+        opacity var(--dur-reveal, 320ms) var(--ease-morph, ease) 80ms,
+        margin-top var(--dur-reveal, 320ms) var(--ease-morph, ease) 80ms;
+    }
+    .shell[data-state="commit"] .reveal {
+      max-height: 78px;
+      opacity: 1;
+      margin-top: var(--space-3, 12px);
+    }
     .result-text {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: var(--radius-md, 14px);
+      background: var(--glass-200);
+      border: 1px solid var(--glass-edge);
+      color: var(--ink-100);
       user-select: text;
-      max-height: 44px;
+      min-height: 74px;
+      max-height: 74px;
       overflow-y: auto;
-      font-size: 11.5px;
-      line-height: 1.4;
-      color: var(--text);
       word-break: break-word;
     }
 
-    .actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-top: auto;
-    }
-    button.primary {
-      flex: 1;
-      padding: 5px 10px;
-      border: none;
-      border-radius: 6px;
-      background: var(--accent);
-      color: #fff;
-      font-weight: 600;
-      cursor: pointer;
-      font-size: 12px;
-      line-height: 1.3;
-    }
-    button.primary.recording { background: var(--danger); }
-    button.primary:disabled { opacity: 0.55; cursor: default; }
-    button.secondary {
-      padding: 5px 8px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--surface-2);
-      color: var(--text);
-      cursor: pointer;
-      font-size: 11px;
-      line-height: 1.3;
-    }
-    button.secondary:hover { background: rgba(56, 66, 90, 0.95); }
-    .footer {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 10px;
-      color: var(--muted);
-      line-height: 1.2;
+    /* prefers-reduced-motion: 形状 420ms→120ms、呼吸・シマー停止、opacityフェードは残す */
+    @media (prefers-reduced-motion: reduce) {
+      .shell {
+        transition-duration: 120ms, 120ms, 120ms, var(--dur-swap, 180ms), 120ms;
+      }
+      .shell.leaving {
+        transition-duration: 120ms, 120ms, 120ms, calc(var(--dur-swap, 180ms) * 0.8), 120ms;
+      }
+      .ring, .gl-mic svg, .gl-dot::after, .thinkline i, .wave.entering i {
+        animation: none !important;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="header" id="dragHeader">
-      <div class="title-wrap">
-        <span class="dot" id="stateDot"></span>
-        <span class="title">QuickVoice</span>
-        <span class="badge" id="routeBadge">準備中</span>
+  <div class="dock">
+    <div class="shell hidden" id="shell" data-state="idle">
+      <div class="hover-tools">
+        <button class="tool-btn" id="btnSettings" type="button" title="設定" aria-label="設定">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="10" cy="10" r="2.6"/>
+            <path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1"/>
+          </svg>
+        </button>
+        <button class="tool-btn" id="btnHide" type="button" title="閉じる (Esc)" aria-label="閉じる">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/>
+          </svg>
+        </button>
       </div>
-      <div class="header-btns">
-        <button class="icon-btn" id="btnSettings" title="設定">⚙</button>
-        <button class="icon-btn" id="btnHide" title="隠す (Esc)">✕</button>
+
+      <div class="row">
+        <div class="lead">
+          <span class="ring" aria-hidden="true"></span>
+          <span class="gl gl-mic on" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/>
+              <path d="M4.5 9.2a5.5 5.5 0 0 0 11 0"/>
+              <path d="M10 14.7V17"/>
+            </svg>
+          </span>
+          <span class="gl gl-dot" aria-hidden="true"></span>
+          <span class="gl gl-check" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path class="tick" d="M4.5 10.6l3.6 3.4 7.4-8"/>
+            </svg>
+          </span>
+          <span class="gl gl-warn" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="10" cy="10" r="7.2"/>
+              <path d="M10 6.2v4.6"/>
+              <path d="M10 13.6h.01"/>
+            </svg>
+          </span>
+        </div>
+
+        <div class="center">
+          <div class="lyr lyr-hint on" id="hintLayer">
+            <span class="kbd hotkey">Ctrl</span><span class="plus">+</span><span class="kbd hotkey">Alt</span><span class="plus">+</span><span class="kbd hotkey">Space</span>
+          </div>
+          <div class="lyr lyr-wave"><div class="wave silent" id="wave"></div></div>
+          <div class="lyr lyr-think">
+            <span class="thinkline" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="st-label label" id="thinkLabel">認識中</span>
+          </div>
+          <div class="lyr lyr-done" id="doneLayer"><span class="st-label title" id="doneLabel">コピーしました</span></div>
+          <div class="lyr lyr-err"><span class="st-label label" id="errLabel">音声が検出できませんでした</span></div>
+        </div>
+
+        <div class="tail">
+          <span class="tl tl-timer timer" id="timer">0.0s</span>
+          <span class="tl tl-badge caption" id="routeBadge">Groq</span>
+          <span class="tl tl-count caption" id="count">0字</span>
+          <button class="tl tl-action tl-retry caption" id="btnRetry" type="button">再試行</button>
+          <button class="tl tl-action tl-recopy caption" id="btnRecopy" type="button">再コピー</button>
+        </div>
       </div>
-    </div>
 
-    <div class="meter-wrap">
-      <div class="meter-track"><div class="meter-bar" id="meterBar"></div></div>
-      <div class="timer" id="timerText">0.0s</div>
-    </div>
-
-    <div class="status" id="statusText">待機中（ホットキーで録音開始）</div>
-
-    <div class="result-box" id="resultBox">
-      <div class="result-text" id="resultText"></div>
-      <div style="display:flex; gap:4px; justify-content:flex-end;">
-        <button class="secondary" id="btnRetryCopy">再コピー</button>
+      <div class="reveal">
+        <p class="result-text result" id="resultText"></p>
       </div>
-    </div>
-
-    <div class="actions">
-      <button class="primary" id="btnToggle">録音開始</button>
-      <button class="secondary" id="btnCancel">キャンセル</button>
-    </div>
-
-    <div class="footer">
-      <span id="costText">今月: ¥0 / ¥500</span>
-      <span id="hotkeyText">Ctrl+Alt+Space</span>
     </div>
   </div>
 
   <script>
-    // 注意: WebView は表示と操作の受付専用。録音・認識・APIキー管理・クリップボードはすべてネイティブホスト側。
-    const stateDot = document.getElementById('stateDot');
-    const routeBadge = document.getElementById('routeBadge');
-    const meterBar = document.getElementById('meterBar');
-    const timerText = document.getElementById('timerText');
-    const statusText = document.getElementById('statusText');
-    const resultBox = document.getElementById('resultBox');
-    const resultText = document.getElementById('resultText');
-    const btnToggle = document.getElementById('btnToggle');
-    const btnCancel = document.getElementById('btnCancel');
-    const btnRetryCopy = document.getElementById('btnRetryCopy');
-    const btnSettings = document.getElementById('btnSettings');
-    const btnHide = document.getElementById('btnHide');
-    const costText = document.getElementById('costText');
-    const hotkeyText = document.getElementById('hotkeyText');
+  (function () {
+    // WebView は表示と操作の受付専用。録音・認識・APIキー管理・クリップボードはすべてネイティブホスト側。
+    var rootEl = document.documentElement;
+    var shell = document.getElementById('shell');
+    var wave = document.getElementById('wave');
+    var hintLayer = document.getElementById('hintLayer');
+    var timerEl = document.getElementById('timer');
+    var badgeEl = document.getElementById('routeBadge');
+    var countEl = document.getElementById('count');
+    var thinkLabel = document.getElementById('thinkLabel');
+    var doneLayer = document.getElementById('doneLayer');
+    var doneLabel = document.getElementById('doneLabel');
+    var errLabel = document.getElementById('errLabel');
+    var resultEl = document.getElementById('resultText');
+    var btnSettings = document.getElementById('btnSettings');
+    var btnHide = document.getElementById('btnHide');
+    var btnRetry = document.getElementById('btnRetry');
+    var btnRecopy = document.getElementById('btnRecopy');
 
-    let isVisible = false;
-    let isRecording = false;
-    let recordStartTime = 0;
-    let maxSeconds = 30;
-    let rafId = null;
-    let latestLevel = 0;
+    var reducedMotionQuery = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+    function isReducedMotion() { return !!(reducedMotionQuery && reducedMotionQuery.matches); }
+
+    var BARS = 32, MIN = 4, MAX = 48;
+    var bars = [];
+    var hist = new Array(BARS).fill(0);
+    for (var i = 0; i < BARS; i++) {
+      var b = document.createElement('i');
+      b.style.animationDelay = (i * 6) + 'ms';
+      wave.appendChild(b);
+      bars.push(b);
+    }
+
+    var MAP = {
+      idle:         { glyph: 'gl-mic',   layer: 'lyr-hint',  tails: [] },
+      recording:    { glyph: 'gl-dot',   layer: 'lyr-wave',  tails: ['tl-timer'] },
+      transcribing: { glyph: 'gl-dot',   layer: 'lyr-think', tails: ['tl-badge'] },
+      commit:       { glyph: 'gl-check', layer: 'lyr-done',  tails: ['tl-count'] },
+      error:        { glyph: 'gl-warn',  layer: 'lyr-err',   tails: ['tl-retry'] }
+    };
+
+    var currentState = 'idle';
+    var isVisible = false;
+    var isLeaving = false;
+    var rafId = null;
+    var recordStartTime = 0;
+    var maxSeconds = 30;
+    var incomingLevel = 0;
+    var smoothLevel = 0;
+    var accMs = 0;
+    var lastFrameTime = performance.now();
+    var hasReceivedAudio = false;
+    var currentBadgeText = 'Groq';
+    var leaveTimer = null;
+    var badgeSwapTimer = null;
+    var fadeMsSetting = 180;
 
     function postHost(action, payload) {
       if (window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage(JSON.stringify({ action, payload: payload || null }));
+        window.chrome.webview.postMessage(JSON.stringify({ action: action, payload: payload || null }));
       }
     }
 
-    function stopAnimations() {
+    function applyAppearance(msg) {
+      if (typeof msg.fadeMs === 'number' && !isNaN(msg.fadeMs)) {
+        fadeMsSetting = Math.max(0, Math.min(400, msg.fadeMs));
+        rootEl.style.setProperty('--dur-swap', fadeMsSetting + 'ms');
+      }
+      if (typeof msg.glassOpacity === 'number' && !isNaN(msg.glassOpacity)) {
+        var clamped = Math.max(0.60, Math.min(1.00, msg.glassOpacity));
+        rootEl.style.setProperty('--glass-alpha', clamped.toFixed(2));
+      }
+      if (msg.hotkeyLabel) {
+        renderHotkeyChips(msg.hotkeyLabel);
+      }
+    }
+
+    function renderHotkeyChips(label) {
+      var parts = String(label).split('+').map(function (s) { return s.trim(); }).filter(Boolean);
+      if (parts.length === 0) return;
+      hintLayer.innerHTML = '';
+      parts.forEach(function (part, idx) {
+        if (idx > 0) {
+          var plus = document.createElement('span');
+          plus.className = 'plus';
+          plus.textContent = '+';
+          hintLayer.appendChild(plus);
+        }
+        var chip = document.createElement('span');
+        chip.className = 'kbd hotkey';
+        chip.textContent = part;
+        hintLayer.appendChild(chip);
+      });
+    }
+
+    function updateRouteBadge(text) {
+      if (!text || text === currentBadgeText) return;
+      currentBadgeText = text;
+      if (currentState === 'transcribing' && isVisible) {
+        if (badgeSwapTimer) clearTimeout(badgeSwapTimer);
+        badgeEl.classList.add('swapping');
+        badgeSwapTimer = setTimeout(function () {
+          badgeEl.textContent = text;
+          badgeEl.classList.remove('swapping');
+        }, 90);
+      } else {
+        badgeEl.textContent = text;
+      }
+    }
+
+    function drawWave() {
+      var peak = 0;
+      for (var i = 0; i < BARS; i++) {
+        var v = hist[i];
+        if (v > peak) peak = v;
+        bars[i].style.height = (MIN + v * (MAX - MIN)).toFixed(1) + 'px';
+        bars[i].style.opacity = i > BARS - 9 ? '1' : (0.45 + 0.55 * (i / (BARS - 9))).toFixed(2);
+      }
+      wave.classList.toggle('silent', peak < 0.015);
+    }
+
+    function stopLoop() {
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
       }
     }
 
-    function renderLoop() {
-      if (!isVisible || !isRecording) {
+    function startLoopIfNeeded() {
+      if (rafId !== null) return;
+      if (!isVisible || currentState !== 'recording') return;
+      lastFrameTime = performance.now();
+      rafId = requestAnimationFrame(loop);
+    }
+
+    function loop(now) {
+      if (!isVisible || currentState !== 'recording') {
         rafId = null;
         return;
       }
-      const elapsed = Math.min(maxSeconds, (performance.now() - recordStartTime) / 1000);
-      timerText.textContent = elapsed.toFixed(1) + 's';
-      meterBar.style.width = Math.round(latestLevel * 100) + '%';
-      rafId = requestAnimationFrame(renderLoop);
+      var dt = Math.min(0.05, Math.max(0, (now - lastFrameTime) / 1000));
+      lastFrameTime = now;
+
+      // レベル平滑化: EMA 0.65 / 0.35（motion.md §6）
+      smoothLevel = smoothLevel * 0.65 + incomingLevel * 0.35;
+      if (smoothLevel < 0.004) smoothLevel = 0;
+
+      if (isReducedMotion()) {
+        for (var i = 0; i < BARS; i++) hist[i] = smoothLevel;
+        drawWave();
+      } else {
+        accMs += dt * 1000;
+        if (hasReceivedAudio || smoothLevel > 0.01) {
+          while (accMs >= 33) {
+            hist.shift();
+            hist.push(smoothLevel);
+            accMs -= 33;
+          }
+          drawWave();
+        } else if (accMs >= 33) {
+          accMs = 0;
+        }
+      }
+
+      var elapsed = Math.min(maxSeconds, Math.max(0, (now - recordStartTime) / 1000));
+      timerEl.textContent = elapsed.toFixed(1) + 's';
+      rafId = requestAnimationFrame(loop);
     }
 
-    window.qvUpdate = function(msg) {
+    function applyState(nextState, msg) {
+      var normalized = (nextState || 'idle').toLowerCase();
+      if (!MAP[normalized]) normalized = 'idle';
+
+      var prevState = currentState;
+      currentState = normalized;
+      shell.dataset.state = normalized;
+
+      var m = MAP[normalized];
+      var showRecopy = !!(msg && msg.showRetryCopy && normalized === 'commit');
+      var tails = showRecopy ? ['tl-recopy'] : m.tails;
+      var glyph = showRecopy ? 'gl-warn' : m.glyph;
+
+      [].forEach.call(shell.querySelectorAll('.gl'), function (el) {
+        el.classList.toggle('on', el.classList.contains(glyph));
+      });
+      [].forEach.call(shell.querySelectorAll('.lyr'), function (el) {
+        var on = el.classList.contains(m.layer);
+        el.classList.toggle('exiting', !on && el.classList.contains('on'));
+        el.classList.toggle('on', on);
+      });
+      [].forEach.call(shell.querySelectorAll('.tl'), function (el) {
+        el.classList.toggle('on', tails.some(function (c) { return el.classList.contains(c); }));
+      });
+
+      if (normalized === 'recording') {
+        maxSeconds = (msg && msg.maxSeconds) || 30;
+        var elapsedMs = (msg && typeof msg.elapsedMs === 'number') ? msg.elapsedMs : 0;
+        if (prevState !== 'recording') {
+          recordStartTime = performance.now() - elapsedMs;
+          incomingLevel = 0;
+          smoothLevel = 0;
+          accMs = 0;
+          hasReceivedAudio = false;
+          hist = new Array(BARS).fill(0);
+          wave.classList.remove('collapsing');
+          wave.classList.add('entering');
+          drawWave();
+          setTimeout(function () { wave.classList.remove('entering'); }, 400);
+        }
+        startLoopIfNeeded();
+      } else {
+        stopLoop();
+        if (normalized === 'transcribing') {
+          wave.classList.add('collapsing');
+          hist = new Array(BARS).fill(0);
+          drawWave();
+          if (msg && msg.status) {
+            thinkLabel.textContent = msg.status.indexOf('整え') >= 0 ? '整文中' : '認識中';
+          } else {
+            thinkLabel.textContent = '認識中';
+          }
+        } else if (normalized === 'commit') {
+          doneLayer.classList.toggle('copy-err', showRecopy);
+          doneLabel.textContent = (msg && msg.status) ? msg.status : 'コピーしました';
+          var txt = (msg && typeof msg.copyText === 'string') ? msg.copyText : '';
+          resultEl.textContent = txt;
+          countEl.textContent = txt.trim().length + '字';
+        } else if (normalized === 'error') {
+          errLabel.textContent = (msg && msg.status) ? msg.status : '音声が検出できませんでした';
+        }
+      }
+
+      if (msg && msg.routeLabel) {
+        updateRouteBadge(msg.routeLabel);
+      }
+    }
+
+    function handlePrepare(msg) {
+      if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = null; }
+      isLeaving = false;
+      isVisible = false;
+      stopLoop();
+      applyAppearance(msg);
+
+      shell.classList.add('no-transition');
+      shell.classList.remove('leaving');
+      shell.classList.add('hidden');
+      applyState((msg && msg.state) || 'idle', msg);
+
+      // 初期姿勢を同期レイアウト確定してから ready-to-show を返す
+      // （親ウィンドウが非表示の間は Chromium が rAF/timer をスロットルするため、no-transition の解除は可視化後の enter 側で行う）
+      void shell.offsetWidth;
+      postHost('ready-to-show');
+    }
+
+    function handleEnter(msg) {
+      if (leaveTimer) { clearTimeout(leaveTimer); leaveTimer = null; }
+      isLeaving = false;
+      isVisible = true;
+      applyAppearance(msg || {});
+
+      // 表示直後の 1 フレーム目（opacity:0）が合成されてから transition を有効化してフェード＋モーフィング開始
+      requestAnimationFrame(function () {
+        if (!isVisible || isLeaving) return;
+        shell.classList.remove('no-transition');
+        void shell.offsetWidth;
+        shell.classList.remove('leaving');
+        shell.classList.remove('hidden');
+
+        if (msg && msg.state) {
+          if (currentState === 'idle' && String(msg.state).toLowerCase() === 'recording') {
+            requestAnimationFrame(function () {
+              if (isVisible && !isLeaving) applyState('recording', msg);
+            });
+          } else {
+            applyState(msg.state, msg);
+          }
+        } else {
+          startLoopIfNeeded();
+        }
+      });
+    }
+
+    function handleLeave(msg) {
+      if (msg) applyAppearance(msg);
+      isLeaving = true;
+      isVisible = false;
+      stopLoop();
+
+      shell.classList.remove('no-transition');
+      shell.classList.add('leaving');
+
+      if (leaveTimer) clearTimeout(leaveTimer);
+      var waitMs = Math.max(220, Math.round(fadeMsSetting * 0.8)) + 20;
+      if (isReducedMotion()) waitMs = Math.min(waitMs, 150);
+      leaveTimer = setTimeout(function () {
+        leaveTimer = null;
+        shell.classList.remove('leaving');
+        shell.classList.add('hidden');
+        isLeaving = false;
+        postHost('left');
+      }, waitMs);
+    }
+
+    window.qvUpdate = function (msg) {
       if (!msg) return;
+
+      if (msg.type === 'prepare') {
+        handlePrepare(msg);
+        return;
+      }
+      if (msg.type === 'enter') {
+        handleEnter(msg);
+        return;
+      }
+      if (msg.type === 'leave') {
+        handleLeave(msg);
+        return;
+      }
       if (msg.type === 'visibility') {
         isVisible = !!msg.visible;
         if (!isVisible) {
-          stopAnimations();
-          meterBar.style.width = '0%';
-        } else if (isRecording && rafId === null) {
-          rafId = requestAnimationFrame(renderLoop);
-        }
-        return;
-      }
-
-      if (msg.type === 'level') {
-        latestLevel = Math.max(0, Math.min(1, Number(msg.level) || 0));
-        if (isVisible && isRecording && rafId === null) {
-          meterBar.style.width = Math.round(latestLevel * 100) + '%';
-        }
-        return;
-      }
-
-      if (msg.type === 'state') {
-        const st = (msg.state || 'Idle').toLowerCase();
-        stateDot.className = 'dot ' + st;
-        isRecording = (st === 'recording');
-        maxSeconds = msg.maxSeconds || 30;
-
-        if (isRecording) {
-          recordStartTime = performance.now() - (msg.elapsedMs || 0);
-          btnToggle.textContent = '停止 → 認識';
-          btnToggle.classList.add('recording');
-          btnToggle.disabled = false;
-          resultBox.classList.remove('visible');
-          if (isVisible && rafId === null) rafId = requestAnimationFrame(renderLoop);
+          stopLoop();
         } else {
-          stopAnimations();
-          meterBar.style.width = '0%';
-          btnToggle.classList.remove('recording');
-          if (st === 'transcribing') {
-            btnToggle.textContent = '認識中...';
-            btnToggle.disabled = true;
-          } else {
-            btnToggle.textContent = '録音開始';
-            btnToggle.disabled = false;
-            timerText.textContent = '0.0s';
-          }
+          startLoopIfNeeded();
         }
-
-        if (msg.status !== undefined) {
-          statusText.textContent = msg.status;
-          statusText.className = 'status' + (msg.isError ? ' error' : (st === 'commit' ? ' ok' : ''));
-        }
-        if (msg.routeLabel) {
-          routeBadge.textContent = msg.routeLabel;
-          routeBadge.className = 'badge ' + (msg.isLocal ? 'local' : 'cloud');
-        }
-        if (msg.costLabel) costText.textContent = msg.costLabel;
-        if (msg.hotkeyLabel) hotkeyText.textContent = msg.hotkeyLabel;
-
-        if (msg.showRetryCopy && msg.copyText) {
-          resultText.textContent = msg.copyText;
-          resultBox.classList.add('visible');
-        } else if (!msg.keepResultBox) {
-          resultBox.classList.remove('visible');
+        return;
+      }
+      if (msg.type === 'level') {
+        incomingLevel = Math.max(0, Math.min(1, Number(msg.level) || 0));
+        if (incomingLevel > 0.01) hasReceivedAudio = true;
+        return;
+      }
+      if (msg.type === 'appearance') {
+        applyAppearance(msg);
+        return;
+      }
+      if (msg.type === 'state') {
+        applyAppearance(msg);
+        if (!isLeaving) {
+          applyState(msg.state, msg);
         }
       }
     };
 
-    btnToggle.addEventListener('click', () => postHost('toggle'));
-    btnCancel.addEventListener('click', () => postHost('cancel'));
-    btnHide.addEventListener('click', () => postHost('hide'));
-    btnSettings.addEventListener('click', () => postHost('openSettings'));
-    btnRetryCopy.addEventListener('click', () => postHost('retryCopy'));
+    // 操作イベント（非アクティブウィンドウのためフォーカスは奪われない）
+    shell.addEventListener('click', function (e) {
+      if (e.target.closest('button') || e.target.closest('.result-text')) return;
+      if (currentState === 'idle' || currentState === 'recording') {
+        postHost('toggle');
+      }
+    });
+    btnSettings.addEventListener('click', function (e) { e.stopPropagation(); postHost('openSettings'); });
+    btnHide.addEventListener('click', function (e) { e.stopPropagation(); postHost('hide'); });
+    btnRetry.addEventListener('click', function (e) { e.stopPropagation(); postHost('toggle'); });
+    btnRecopy.addEventListener('click', function (e) { e.stopPropagation(); postHost('retryCopy'); });
 
-    document.addEventListener('keydown', (e) => {
+    document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') postHost('cancel');
     });
 
+    drawWave();
     postHost('ready');
+  })();
   </script>
 </body>
 </html>

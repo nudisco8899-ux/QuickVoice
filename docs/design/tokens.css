@@ -1,0 +1,131 @@
+/* QuickVoice — generated from tokens.json. 手で編集しない（tokens.json を直して再生成する） */
+:root, [data-theme="dark"] {
+  --glass-100: #13151ae6;
+  --glass-200: #1f232ce6;
+  --glass-300: #2a2f3ae6;
+  --glass-edge: #ffffff2e;
+  --track: #ffffff1f;
+  --ink-100: #f2f4f8;
+  --ink-70: #a9b1bf;
+  --ink-45: #7e8897;
+  --voice-500: #4fd1c5;
+  --voice-200: #4fd1c54d;
+  --on-voice: #06211f;
+  --signal-live: #ff6b5a;
+  --signal-think: #f5b942;
+  --signal-done: #5fd38d;
+  --signal-error: #ff8d85;
+  --control-knob: #e7eaf0;
+  --focus-ring: #8ab4ff;
+  --shadow-overlay: 0 12px 32px rgba(0,0,0,0.42), 0 2px 8px rgba(0,0,0,0.26);
+  --shadow-panel: 0 24px 64px rgba(0,0,0,0.50);
+  --shadow-rise: 0 4px 12px rgba(0,0,0,0.24);
+}
+[data-theme="light"] {
+  --glass-100: #f6f7f9ee;
+  --glass-200: #ffffffee;
+  --glass-300: #eceef2f2;
+  --glass-edge: #0b0f1426;
+  --track: #0b0f1417;
+  --ink-100: #15181e;
+  --ink-70: #59616f;
+  --ink-45: #6b7382;
+  --voice-500: #0f7d72;
+  --voice-200: #0f7d7233;
+  --on-voice: #ffffff;
+  --signal-live: #d8341f;
+  --signal-think: #8a5a00;
+  --signal-done: #0e7a43;
+  --signal-error: #c0291c;
+  --control-knob: #ffffff;
+  --focus-ring: #1d5fd6;
+  --shadow-overlay: 0 12px 32px rgba(15,23,36,0.16), 0 2px 8px rgba(15,23,36,0.10);
+  --shadow-panel: 0 24px 64px rgba(15,23,36,0.18);
+  --shadow-rise: 0 4px 12px rgba(15,23,36,0.12);
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 26px;
+  --radius-pill: 999px;
+  --dur-instant: 90ms;
+  --dur-swap: 180ms;
+  --dur-morph: 420ms;
+  --dur-reveal: 320ms;
+  --dur-breath: 2400ms;
+  --ease-morph: cubic-bezier(0.22,0.90,0.24,1.00);
+  --ease-swap: cubic-bezier(0.33,0.00,0.20,1.00);
+  --ease-exit: cubic-bezier(0.40,0.00,1.00,1.00);
+  --ease-spring: cubic-bezier(0.34,1.46,0.64,1.00);
+  --glass-min: 0.60;
+  --glass-default: 0.90;
+  --glass-max: 1.00;
+  --disabled: 0.45;
+  --font-ui: "Segoe UI Variable Text", "Yu Gothic UI", Meiryo, system-ui, sans-serif;
+  --font-num: "Segoe UI Variable Text", Consolas, "Yu Gothic UI", monospace;
+}
+.display {
+  font-family: var(--font-ui);
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.section {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.title {
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.result {
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 26px;
+  font-weight: 400;
+}
+.body {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 400;
+}
+.label {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 400;
+}
+.caption {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.timer {
+  font-family: var(--font-num);
+  font-size: 14px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.hotkey {
+  font-family: var(--font-num);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}

@@ -1,0 +1,277 @@
+<!-- @dsCard group="画面" height=470 width=960 subtitle="待機→録音中→認識中→確定→消滅。形状はモーフィング、波形は模擬レベルで実際に動く" -->
+<div class="stage">
+  <div class="desk">
+    <div class="desk-bar"></div>
+    <p>ブラウザやエディタの上に重なる想定。背後の文字が透けても読めることを確認するためのダミーです。</p>
+    <p>オーバーレイはフォーカスを奪わないので、この文章にカーソルがあるまま録音が始まります。</p>
+    <div class="dock">
+      <div class="shell" id="shell" data-state="idle">
+        <div class="row">
+          <div class="lead">
+            <span class="ring" aria-hidden="true"></span>
+            <span class="gl gl-mic on" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.2a5.5 5.5 0 0 0 11 0"/><path d="M10 14.7V17"/>
+              </svg>
+            </span>
+            <span class="gl gl-dot" aria-hidden="true"></span>
+            <span class="gl gl-check" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path class="tick" d="M4.5 10.6l3.6 3.4 7.4-8"/>
+              </svg>
+            </span>
+            <span class="gl gl-warn" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="10" cy="10" r="7.2"/><path d="M10 6.2v4.6"/><path d="M10 13.6h.01"/>
+              </svg>
+            </span>
+          </div>
+
+          <div class="center">
+            <div class="lyr lyr-hint on">
+              <span class="kbd hotkey">Ctrl</span><span class="plus">+</span><span class="kbd hotkey">Alt</span><span class="plus">+</span><span class="kbd hotkey">Space</span>
+            </div>
+            <div class="lyr lyr-wave"><div class="wave" id="wave"></div></div>
+            <div class="lyr lyr-think">
+              <span class="thinkline"><i></i><i></i><i></i></span>
+              <span class="st-label label">認識中</span>
+            </div>
+            <div class="lyr lyr-done"><span class="st-label title">コピーしました</span></div>
+            <div class="lyr lyr-err"><span class="st-label label">音声が検出できませんでした</span></div>
+          </div>
+
+          <div class="tail">
+            <span class="tl tl-timer timer" id="timer">0.0s</span>
+            <span class="tl tl-badge caption">Groq</span>
+            <span class="tl tl-count caption" id="count">0字</span>
+            <span class="tl tl-retry caption">再試行</span>
+          </div>
+        </div>
+
+        <div class="reveal"><p class="result-text result" id="resultText">明日の打ち合わせ、十四時からに変更でお願いします。</p></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bar">
+    <button class="btn btn-main" data-play>出現 → 録音 → 認識 → 確定 → 消滅</button>
+    <span class="sep"></span>
+    <button class="btn" data-go="idle">待機</button>
+    <button class="btn" data-go="recording">録音中</button>
+    <button class="btn" data-go="transcribing">認識中</button>
+    <button class="btn" data-go="commit">確定</button>
+    <button class="btn" data-go="error">失敗</button>
+    <button class="btn" data-go="hidden">非表示</button>
+  </div>
+</div>
+
+<style>
+  :root { --glass-alpha: 0.90; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--font-ui, system-ui); color: var(--ink-100); background: transparent; }
+  .stage { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+
+  /* 背後のダミーデスクトップ */
+  .desk {
+    position: relative; height: 330px; overflow: hidden;
+    border-radius: var(--radius-md, 14px);
+    border: 1px solid var(--glass-edge);
+    background: var(--glass-300);
+    padding: 44px 28px 0;
+  }
+  .desk-bar { position: absolute; inset: 0 0 auto; height: 28px; background: var(--glass-200); border-bottom: 1px solid var(--glass-edge); }
+  .desk p { margin: 0 0 10px; max-width: 560px; font-size: 14px; line-height: 21px; color: var(--ink-45); }
+
+  .dock { position: absolute; left: 50%; transform: translateX(-50%); bottom: var(--space-8, 32px); display: flex; justify-content: center; }
+
+  /* ───── 形を持つ唯一の要素 ───── */
+  .shell {
+    position: relative; overflow: hidden;
+    width: var(--w); height: var(--h); border-radius: var(--r);
+    padding: var(--space-3, 12px) var(--space-4, 16px);
+    background: var(--glass-100);
+    border: 1px solid var(--glass-edge);
+    box-shadow: var(--shadow-overlay);
+    transform-origin: 50% 100%;
+    display: flex; flex-direction: column;
+    transition:
+      width var(--dur-morph, 420ms) var(--ease-morph, cubic-bezier(.22,.9,.24,1)),
+      height var(--dur-morph, 420ms) var(--ease-morph, cubic-bezier(.22,.9,.24,1)),
+      border-radius var(--dur-morph, 420ms) var(--ease-morph, cubic-bezier(.22,.9,.24,1)),
+      opacity var(--dur-swap, 180ms) var(--ease-swap, cubic-bezier(.33,0,.2,1)),
+      transform 320ms var(--ease-morph, cubic-bezier(.22,.9,.24,1));
+  }
+  .shell[data-state="idle"]          { --w: 196px; --h: 44px;  --r: var(--radius-pill, 999px); }
+  .shell[data-state="recording"]     { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
+  .shell[data-state="transcribing"]  { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
+  .shell[data-state="commit"]        { --w: 448px; --h: 136px; --r: var(--radius-lg, 26px); }
+  .shell[data-state="error"]         { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
+  .shell.hidden { opacity: 0; transform: translateY(12px) scale(.94); transition-timing-function: var(--ease-exit, cubic-bezier(.4,0,1,1)); }
+
+  .row { display: flex; align-items: center; gap: var(--space-3, 12px); height: 20px; flex: 0 0 auto; }
+  .shell[data-state="recording"] .row, .shell[data-state="transcribing"] .row { height: 52px; }
+  .shell[data-state="commit"] .row, .shell[data-state="error"] .row { height: 24px; }
+
+  /* 先頭グリフ：同じ座標で交代する */
+  .lead { position: relative; width: 20px; height: 20px; flex: 0 0 20px; }
+  .gl { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; visibility: hidden; transform: scale(.6);
+        transition: opacity 100ms var(--ease-exit, ease), transform 100ms var(--ease-exit, ease), visibility 0s linear 100ms; }
+  .gl.on { opacity: 1; visibility: visible; transform: scale(1);
+           transition: opacity 160ms var(--ease-swap, ease) 80ms, transform 160ms var(--ease-swap, ease) 80ms, visibility 0s linear 80ms; }
+  .gl-mic { color: var(--ink-70); }
+  .gl-check { color: var(--signal-done); }
+  .gl-warn { color: var(--signal-error); }
+  .gl-dot::after { content: ""; display: block; width: 10px; height: 10px; border-radius: var(--radius-pill, 999px); background: var(--signal-live); }
+  .shell[data-state="recording"] .gl-dot::after { animation: livePulse 1600ms ease-in-out infinite; }
+  @keyframes livePulse { 0%,100% { transform: scale(1); opacity: 1 } 50% { transform: scale(.84); opacity: .6 } }
+
+  .ring { position: absolute; inset: -8px; border-radius: var(--radius-pill, 999px); border: 1.5px solid var(--voice-200); opacity: 0; }
+  .shell[data-state="idle"] .ring { animation: breathe var(--dur-breath, 2400ms) ease-in-out infinite; }
+  .shell[data-state="idle"] .gl-mic svg { animation: breatheGlyph var(--dur-breath, 2400ms) ease-in-out infinite; }
+  @keyframes breathe { 0%,100% { opacity: 0; transform: scale(.9) } 50% { opacity: .9; transform: scale(1.06) } }
+  @keyframes breatheGlyph { 0%,100% { transform: scale(1) } 50% { transform: scale(1.045) } }
+
+  /* 中央：レイヤーをクロスフェード */
+  .center { position: relative; flex: 1 1 auto; height: 100%; min-width: 0; }
+  .lyr { position: absolute; inset: 0; display: flex; align-items: center; gap: 4px; opacity: 0; visibility: hidden; transform: translateY(6px);
+         transition: opacity 120ms var(--ease-exit, ease), transform 120ms var(--ease-exit, ease), visibility 0s linear 120ms; }
+  .lyr.on { opacity: 1; visibility: visible; transform: translateY(0);
+            transition: opacity 200ms var(--ease-swap, ease) 90ms, transform 200ms var(--ease-swap, ease) 90ms, visibility 0s linear 90ms; }
+  .lyr-hint { color: var(--ink-70); }
+  .kbd { padding: 2px 7px; border-radius: var(--radius-xs, 6px); background: var(--glass-200); border: 1px solid var(--glass-edge); color: var(--ink-70); }
+  .plus { color: var(--ink-45); font-size: 11px; }
+
+  /* 波形 */
+  .wave { display: flex; align-items: center; gap: var(--space-1, 4px); height: 48px; }
+  .wave i { display: block; width: 4px; border-radius: 2px; background: var(--voice-500); height: 4px; }
+  .st-label { white-space: nowrap; }
+  .lyr-think .st-label { color: var(--signal-think); }
+  .lyr-done .st-label { color: var(--signal-done); }
+  .lyr-err  .st-label { color: var(--signal-error); }
+
+  .thinkline { position: relative; width: 140px; height: 4px; border-radius: 2px; background: var(--track); margin-right: 10px; }
+  .thinkline i { position: absolute; top: -1px; width: 6px; height: 6px; border-radius: var(--radius-pill, 999px); background: var(--signal-think); opacity: 0; }
+  .shell[data-state="transcribing"] .thinkline i { animation: travel 1200ms linear infinite; }
+  .thinkline i:nth-child(2) { animation-delay: 160ms }
+  .thinkline i:nth-child(3) { animation-delay: 320ms }
+  @keyframes travel { 0% { left: 0; opacity: 0 } 15% { opacity: 1 } 85% { opacity: 1 } 100% { left: 134px; opacity: 0 } }
+
+  /* 末尾 */
+  .tail { position: relative; flex: 0 0 auto; min-width: 54px; height: 20px; }
+  .tl { position: absolute; right: 0; top: 0; white-space: nowrap; color: var(--ink-45); opacity: 0; visibility: hidden; transform: translateY(4px);
+        transition: opacity 120ms var(--ease-exit, ease), transform 120ms var(--ease-exit, ease), visibility 0s linear 120ms; }
+  .tl.on { opacity: 1; visibility: visible; transform: translateY(0);
+           transition: opacity 180ms var(--ease-swap, ease) 90ms, transform 180ms var(--ease-swap, ease) 90ms, visibility 0s linear 90ms; }
+  .tl-timer { color: var(--ink-70); font-variant-numeric: tabular-nums; }
+  .tl-badge { padding: 2px 8px; border-radius: var(--radius-pill, 999px); background: var(--glass-200); border: 1px solid var(--glass-edge); color: var(--ink-70); top: -2px; }
+  .tl-retry { color: var(--signal-error); }
+
+  /* 認識結果 */
+  .reveal { max-height: 0; opacity: 0; overflow: hidden; margin-top: 0;
+            transition: max-height var(--dur-reveal, 320ms) var(--ease-morph, ease) 80ms, opacity var(--dur-reveal, 320ms) var(--ease-morph, ease) 80ms, margin-top var(--dur-reveal, 320ms) var(--ease-morph, ease) 80ms; }
+  .shell[data-state="commit"] .reveal { max-height: 78px; opacity: 1; margin-top: var(--space-3, 12px); }
+  .result-text { margin: 0; padding: 10px 12px; border-radius: var(--radius-md, 14px); background: var(--glass-200); border: 1px solid var(--glass-edge); color: var(--ink-100); user-select: text; min-height: 74px; max-height: 74px; overflow-y: auto; }
+
+  /* 操作バー（プレビュー用） */
+  .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sep { width: 1px; height: 22px; background: var(--glass-edge); }
+  .btn { font: inherit; font-size: 13px; padding: 7px 12px; border-radius: var(--radius-sm, 10px); border: 1px solid var(--glass-edge); background: var(--glass-200); color: var(--ink-100); cursor: pointer; transition: background var(--dur-instant, 90ms) ease, transform 60ms ease; }
+  .btn:hover { background: var(--glass-300); }
+  .btn:active { transform: scale(.97); }
+  .btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+  .btn-main { background: var(--voice-500); color: var(--on-voice); border-color: transparent; box-shadow: var(--shadow-rise); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .shell { transition-duration: 120ms, 120ms, 120ms, var(--dur-swap, 180ms), 120ms; }
+    .ring, .gl-mic svg, .gl-dot::after, .thinkline i { animation: none !important; }
+  }
+</style>
+
+<script>
+(function () {
+  var shell = document.getElementById('shell');
+  var wave = document.getElementById('wave');
+  var timerEl = document.getElementById('timer');
+  var countEl = document.getElementById('count');
+  var resultEl = document.getElementById('resultText');
+
+  var BARS = 32, MIN = 4, MAX = 48;
+  var bars = [], hist = new Array(BARS).fill(0);
+  for (var i = 0; i < BARS; i++) { var b = document.createElement('i'); wave.appendChild(b); bars.push(b); }
+
+  // 状態 → 表示する部品
+  var MAP = {
+    idle:          { glyph: 'gl-mic',   layer: 'lyr-hint',  tails: [] },
+    recording:     { glyph: 'gl-dot',   layer: 'lyr-wave',  tails: ['tl-timer'] },
+    transcribing:  { glyph: 'gl-dot',   layer: 'lyr-think', tails: ['tl-badge'] },
+    commit:        { glyph: 'gl-check', layer: 'lyr-done',  tails: ['tl-count'] },
+    error:         { glyph: 'gl-warn',  layer: 'lyr-err',   tails: ['tl-retry'] }
+  };
+  var state = 'idle', t0 = 0;
+
+  function setState(next) {
+    if (next === 'hidden') { shell.classList.add('hidden'); return; }
+    shell.classList.remove('hidden');
+    state = next;
+    shell.dataset.state = next;
+    var m = MAP[next];
+    [].forEach.call(shell.querySelectorAll('.gl'), function (el) { el.classList.toggle('on', el.classList.contains(m.glyph)); });
+    [].forEach.call(shell.querySelectorAll('.lyr'), function (el) { el.classList.toggle('on', el.classList.contains(m.layer)); });
+    [].forEach.call(shell.querySelectorAll('.tl'), function (el) {
+      el.classList.toggle('on', m.tails.some(function (c) { return el.classList.contains(c); }));
+    });
+    if (next === 'recording') { t0 = performance.now(); hist = new Array(BARS).fill(0); }
+    if (next === 'transcribing') { hist = new Array(BARS).fill(0); draw(); }
+    if (next === 'commit') { countEl.textContent = resultEl.textContent.trim().length + '字'; }
+  }
+
+  // 音声レベルの模擬（実装ではホストの level メッセージ 30Hz）
+  var lvl = 0, walk = 0, acc = 0, last = performance.now(), tt = 0;
+  function raw(dt) {
+    tt += dt;
+    var syll = 0.45 + 0.55 * Math.max(0, Math.sin(tt * 19));   // 音節 ~3/秒
+    var word = Math.max(0, Math.sin(tt * 1.35));                // 文節の抑揚
+    var pause = Math.sin(tt * 0.55) > -0.25 ? 1 : 0.02;         // 息継ぎ
+    walk = walk * 0.85 + (Math.random() - 0.5) * 0.4;
+    return Math.max(0, Math.min(1, word * syll * pause * (0.85 + walk * 0.3)));
+  }
+  function draw() {
+    for (var i = 0; i < BARS; i++) {
+      var v = hist[i];
+      bars[i].style.height = (MIN + v * (MAX - MIN)).toFixed(1) + 'px';
+      bars[i].style.opacity = i > BARS - 9 ? 1 : (0.45 + 0.55 * (i / (BARS - 9))).toFixed(2);
+    }
+  }
+  function loop(now) {
+    var dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (state === 'recording' && !shell.classList.contains('hidden')) {
+      lvl = lvl * 0.65 + raw(dt) * 0.35;
+      acc += dt * 1000;
+      while (acc >= 33) { hist.shift(); hist.push(lvl); acc -= 33; }  // 30Hz でシフト
+      draw();
+      timerEl.textContent = ((now - t0) / 1000).toFixed(1) + 's';
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  [].forEach.call(document.querySelectorAll('[data-go]'), function (b) {
+    b.addEventListener('click', function () { setState(b.dataset.go); });
+  });
+
+  var timers = [];
+  document.querySelector('[data-play]').addEventListener('click', function () {
+    timers.forEach(clearTimeout); timers = [];
+    setState('hidden');
+    var step = function (ms, fn) { timers.push(setTimeout(fn, ms)); };
+    step(260, function () { setState('idle'); });                 // 下から錠剤が現れる
+    step(420, function () { setState('recording'); });            // そのまま横に伸びて波形が入る
+    step(4200, function () { setState('transcribing'); });
+    step(5600, function () { setState('commit'); });
+    step(7000, function () { setState('hidden'); });
+    step(7600, function () { setState('idle'); });
+  });
+
+  setState('idle');
+})();
+</script>

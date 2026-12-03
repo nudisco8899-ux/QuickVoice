@@ -13,6 +13,10 @@ public sealed class MonthlyUsageRecord
     public double EstimatedCostJpy { get; set; }
     public int LocalFallbackCount { get; set; }
     public int LocalRequestCount { get; set; }
+    public int LlmRequestCount { get; set; }
+    public long LlmPromptTokens { get; set; }
+    public long LlmCompletionTokens { get; set; }
+    public double LlmEstimatedCostUsd { get; set; }
     public bool BudgetLimitNotified { get; set; }
 }
 
@@ -53,9 +57,78 @@ public sealed class BudgetGuard
                 EstimatedCostJpy = _current.EstimatedCostJpy,
                 LocalFallbackCount = _current.LocalFallbackCount,
                 LocalRequestCount = _current.LocalRequestCount,
+                LlmRequestCount = _current.LlmRequestCount,
+                LlmPromptTokens = _current.LlmPromptTokens,
+                LlmCompletionTokens = _current.LlmCompletionTokens,
+                LlmEstimatedCostUsd = _current.LlmEstimatedCostUsd,
                 BudgetLimitNotified = _current.BudgetLimitNotified
             };
         }
+    }
+
+    /// <summary>
+    /// 予算上限に近づいたら（既定 80% 到達時）LLM 整文だけを自動で切る。
+    /// STT 本体の予算（上限 100%）を守るための優先制御。
+    /// </summary>
+    public bool CanUseLlmRefine(double cutoffRatio = 0.80)
+    {
+        lock (_sync)
+        {
+            EnsureCurrentMonthUnsafe();
+            if (MonthlyBudgetJpy <= 0) return false;
+            double ratio = Math.Clamp(cutoffRatio, 0.10, 0.99);
+            return _current.EstimatedCostJpy < MonthlyBudgetJpy * ratio;
+        }
+    }
+
+    public void RecordLlmCall(SttProviderKind provider, string modelName, int promptTokens, int completionTokens)
+    {
+        MonthlyUsageRecord snapshot;
+        bool newlyExceeded = false;
+
+        lock (_sync)
+        {
+            EnsureCurrentMonthUnsafe();
+            double costUsd = EstimateLlmCostUsd(provider, modelName, promptTokens, completionTokens);
+            _current.LlmRequestCount++;
+            _current.LlmPromptTokens += Math.Max(0, promptTokens);
+            _current.LlmCompletionTokens += Math.Max(0, completionTokens);
+            _current.LlmEstimatedCostUsd += costUsd;
+            _current.EstimatedCostUsd += costUsd;
+            _current.EstimatedCostJpy = _current.EstimatedCostUsd * UsdToJpyRate;
+
+            if (_current.EstimatedCostJpy >= MonthlyBudgetJpy && !_current.BudgetLimitNotified)
+            {
+                _current.BudgetLimitNotified = true;
+                newlyExceeded = true;
+            }
+
+            SaveUnsafe();
+            snapshot = GetSnapshot();
+        }
+
+        UsageUpdated?.Invoke(snapshot);
+        if (newlyExceeded)
+            BudgetExceeded?.Invoke(snapshot);
+    }
+
+    public static double EstimateLlmCostUsd(SttProviderKind provider, string modelName, int promptTokens, int completionTokens)
+    {
+        double inTok = Math.Max(0, promptTokens);
+        double outTok = Math.Max(0, completionTokens);
+
+        (double inPer1M, double outPer1M) = provider switch
+        {
+            SttProviderKind.Groq when modelName.Contains("gpt-oss-20b", StringComparison.OrdinalIgnoreCase) => (0.15, 0.36),
+            SttProviderKind.Groq when modelName.Contains("8b", StringComparison.OrdinalIgnoreCase) => (0.05, 0.08),
+            SttProviderKind.Groq => (0.59, 0.79),
+            SttProviderKind.OpenAi when modelName.Contains("nano", StringComparison.OrdinalIgnoreCase) => (0.10, 0.40),
+            SttProviderKind.OpenAi when modelName.Contains("mini", StringComparison.OrdinalIgnoreCase) => (0.15, 0.60),
+            SttProviderKind.OpenAi => (2.00, 8.00),
+            _ => (0.20, 0.60)
+        };
+
+        return (inTok / 1_000_000.0) * inPer1M + (outTok / 1_000_000.0) * outPer1M;
     }
 
     /// <summary>

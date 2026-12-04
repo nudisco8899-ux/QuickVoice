@@ -26,6 +26,26 @@ public sealed class AppSettings
     /// <summary>固有名詞・技術用語のユーザー辞書（カンマまたは改行区切り）。全プロバイダーのヒントへ共通流し込み。</summary>
     public string UserDictionary { get; set; } = "Antigravity, WebView2, whisper.cpp, DPAPI, Groq, Ryzen";
 
+    /// <summary>確定テキストの誤変換置換表。1 行 1 件、`誤り=>正しい`。語彙ヒントでは直らない分をここで潰す。</summary>
+    public string CorrectionDictionary { get; set; } = string.Join("\n", new[]
+    {
+        "Dappi=>DPAPI",
+        "Cancelログ=>CHANGELOG",
+        "ReadMe=>README",
+        "dispers.cpp=>whisper.cpp",
+        "Wisper=>whisper",
+        "プルリクエスト=>Pull Request",
+        "記事録=>議事録",
+        "保持機会社=>株式会社",
+        "御勝ち町=>御徒町",
+    });
+
+    /// <summary>送信前に録音をピーク正規化する（既定 ON）。eval 実測で平均 CER 14.7% → 10.7%。</summary>
+    public bool EnableInputNormalize { get; set; } = true;
+
+    /// <summary>正規化の目標ピークレベル(dBFS)。</summary>
+    public double NormalizeTargetDbFs { get; set; } = -14.0;
+
     // 予算ガード
     public double MonthlyBudgetJpy { get; set; } = 500.0;
     public double UsdToJpyRate { get; set; } = 155.0;

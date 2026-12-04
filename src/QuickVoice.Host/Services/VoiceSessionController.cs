@@ -38,6 +38,7 @@ public sealed class VoiceSessionController : IDisposable
     private readonly SimpleVad _vad = new();
     private readonly TranscriptGuard _guard = new();
     private readonly LocalRuleTextProcessor _localProcessor = new();
+    private readonly DictionaryReplaceProcessor _dictProcessor = new();
     private readonly LlmRefineTextProcessor _llmProcessor;
     private readonly WhisperWorkerManager _workerManager;
     private readonly WhisperServerSttEngine _localEngine;
@@ -289,6 +290,11 @@ public sealed class VoiceSessionController : IDisposable
                 return;
             }
 
+            // 送信前のピーク正規化。VAD と誤爆ガードの判定を変えないよう、必ず判定の後で適用する。
+            // 同じバッファを書き換えるので、後段の ClearBuffer によるゼロ埋めもそのまま効く。
+            if (_settings.EnableInputNormalize)
+                PeakNormalizer.NormalizeInPlace(vad.TrimmedPcm16, _settings.NormalizeTargetDbFs);
+
             // 2. ハイブリッド STT 実行（クラウド → 失敗/タイムアウト/発話あり空応答時は同一バッファでローカル再認識）
             var sttRequest = new SttRequest(
                 SessionId: sessionId,
@@ -327,6 +333,8 @@ public sealed class VoiceSessionController : IDisposable
 
             // 3. 後処理パイプライン: Transcript → [LocalRuleTextProcessor → LlmRefineTextProcessor] → FinalText
             string localText = await _localProcessor.ProcessAsync(sttResult.Text, ct).ConfigureAwait(false);
+            _dictProcessor.Rules = _settings.CorrectionDictionary ?? string.Empty;
+            localText = await _dictProcessor.ProcessAsync(localText, ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(localText))
             {
                 ResetToIdle(sessionId, "音声が検出できませんでした", isError: true, uiStateOverride: "error");

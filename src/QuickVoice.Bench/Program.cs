@@ -20,7 +20,7 @@ string cmd = args.Length > 0 ? args[0].ToLowerInvariant() : "help";
 return cmd switch
 {
     "smoke" => await RunSmokeTestAsync(whisperExe, modelPath),
-    "record" => await RunRecordInteractiveAsync(promptsPath, recordingsDir),
+    "record" => await RunRecordInteractiveAsync(promptsPath, recordingsDir, args.Skip(1).ToArray()),
     "run" => await RunBenchmarkAsync(promptsPath, recordingsDir, whisperExe, modelPath, args.Skip(1).ToArray()),
     _ => PrintHelp()
 };
@@ -168,14 +168,29 @@ static async Task<int> RunSmokeTestAsync(string whisperExe, string modelPath)
     return 0;
 }
 
-static async Task<int> RunRecordInteractiveAsync(string promptsPath, string recordingsDir)
+static async Task<int> RunRecordInteractiveAsync(string promptsPath, string recordingsDir, string[] extraArgs)
 {
     Directory.CreateDirectory(recordingsDir);
+
+    // --only 31 / --only 09,28,31 : 指定した id だけ録り直す
+    var onlyIds = (GetOption(extraArgs, "--only") ?? "")
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(x => x.PadLeft(2, '0'))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
     var prompts = JsonSerializer.Deserialize<List<EvalPromptItem>>(
         await File.ReadAllTextAsync(promptsPath),
         new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
 
-    Console.WriteLine($"評価セット録音モード ({prompts.Count} 発話)");
+    if (onlyIds.Count > 0) prompts = prompts.Where(x => onlyIds.Contains(x.Id)).ToList();
+
+    if (prompts.Count == 0)
+    {
+        Console.Error.WriteLine("--only で指定した id が prompts_ja.json にありません。");
+        return 1;
+    }
+
+    Console.WriteLine($"評価セット録音モード ({prompts.Count} 発話)"
+        + (onlyIds.Count > 0 ? $"  --only {string.Join(",", onlyIds)}" : ""));
     Console.WriteLine("各発話で Enter を押して録音開始、もう一度 Enter で録音停止します。's' でスキップ、'q' で終了。\n");
 
     using var recorder = new WasapiRecorder { MaxDurationSeconds = 30 };
@@ -219,6 +234,13 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
         await File.ReadAllTextAsync(promptsPath),
         new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
 
+    // --gain-db 12 : 録音し直さずに、読み込んだ PCM をソフト側で持ち上げて測る
+    double gainDb = double.TryParse(GetOption(extraArgs, "--gain-db"), out double gdb) ? gdb : 0.0;
+
+    // --normalize : 製品と同じピーク正規化を VAD の後に掛ける / --no-dict : 誤変換置換表を無効にする
+    bool useNormalize = extraArgs.Contains("--normalize", StringComparer.OrdinalIgnoreCase);
+    bool noDict = extraArgs.Contains("--no-dict", StringComparer.OrdinalIgnoreCase);
+
     string providersArg = GetOption(extraArgs, "--providers") ?? "local";
     var providerNames = providersArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
@@ -251,12 +273,21 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
     var vad = new SimpleVad();
     var guard = new TranscriptGuard();
     var postProc = new LocalRuleTextProcessor { Enabled = true, RemoveFillers = true };
+    var dictProc = new DictionaryReplaceProcessor { Enabled = !noDict, Rules = new AppSettings().CorrectionDictionary };
     const string dictHint = "Antigravity, WebView2, TrySuspend, whisper.cpp, small-q5_1, Groq, whisper-large-v3-turbo, Ryzen 5 5500, GTX 1660 Super, DPAPI, GitHub, Pull Request, TypeScript, Docker Compose, 西日暮里, 御徒町";
+
+    int delayOverrideMs = int.TryParse(GetOption(extraArgs, "--delay-ms"), out int dms) ? dms : -1;
 
     foreach (var engine in engines)
     {
-        Console.WriteLine($"\n==================== {engine.DisplayName} ====================");
+        Console.WriteLine($"\n==================== {engine.DisplayName} ===================="
+            + (gainDb != 0.0 ? $"\n  入力ゲイン: {gainDb:+0.0;-0.0} dB（録音ファイルはそのまま、測定時のみ）" : "")
+            + (useNormalize ? $"\n  ピーク正規化: ON（目標 {PeakNormalizer.DefaultTargetDbFs:0.0} dBFS）" : "")
+            + (dictProc.Enabled ? $"\n  誤変換置換表: {dictProc.RuleCount} 件" : "\n  誤変換置換表: OFF"));
         var metrics = new List<EvalSampleMetrics>();
+        // クラウドの無料枠は 20 RPM。待たずに連投すると 21 件目から 429 になるので既定で 3.2 秒空ける。
+        int throttleMs = delayOverrideMs >= 0 ? delayOverrideMs : (engine is WhisperServerSttEngine ? 0 : 3200);
+        bool firstCall = true;
 
         foreach (var item in prompts)
         {
@@ -264,6 +295,7 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
             if (!File.Exists(wavPath)) continue;
 
             byte[] pcm = WavEncoder.ReadPcm16Mono16kFromWavFile(wavPath);
+            if (gainDb != 0.0) pcm = ApplyGainDb(pcm, gainDb, out _, item.Id);
             double origDur = WavEncoder.GetDurationSeconds(pcm.Length);
             var vadRes = vad.AnalyzeAndTrim(pcm);
             var preDecision = guard.EvaluateBeforeStt(origDur, vadRes);
@@ -279,10 +311,28 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
 
             try
             {
+                if (throttleMs > 0 && !firstCall) await Task.Delay(throttleMs);
+                firstCall = false;
+
+                if (useNormalize) PeakNormalizer.NormalizeInPlace(vadRes.TrimmedPcm16);
+
                 var req = new SttRequest(Guid.NewGuid(), vadRes.TrimmedPcm16, vadRes.TrimmedDurationSeconds, "ja", dictHint);
-                var res = await engine.TranscribeAsync(req, CancellationToken.None);
+                SttResult res;
+                try
+                {
+                    res = await engine.TranscribeAsync(req, CancellationToken.None);
+                }
+                catch (Exception rateEx) when (rateEx.Message.Contains("429"))
+                {
+                    // レート上限。計測の取りこぼしを防ぐため一度だけ待って再試行する
+                    // （製品側は仕様どおり再試行せず、同じ録音バッファでローカルへ落とす）
+                    Console.WriteLine($"[{item.Id}] 429: 10 秒待って再試行します");
+                    await Task.Delay(10_000);
+                    res = await engine.TranscribeAsync(req, CancellationToken.None);
+                }
                 var postDecision = guard.EvaluateAfterStt(res, vadRes, canFallbackToLocal: false);
                 string finalText = postDecision.Accepted ? await postProc.ProcessAsync(res.Text, CancellationToken.None) : "";
+                if (finalText.Length > 0) finalText = await dictProc.ProcessAsync(finalText, CancellationToken.None);
 
                 double cer = EvalMetrics.ComputeCer(item.Text, finalText);
                 bool exact = EvalMetrics.NormalizeForCer(item.Text) == EvalMetrics.NormalizeForCer(finalText);
@@ -303,9 +353,14 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
         var properNumCases = speechCases.Where(m => m.Category is "proper_noun" or "product_tech" or "numbers").ToList();
         var latencies = speechCases.Where(m => m.Succeeded && m.ElapsedMs > 0).Select(m => m.ElapsedMs).ToList();
 
-        double avgCer = speechCases.Count > 0 ? speechCases.Average(m => m.Cer) : 0;
-        double exactRate = speechCases.Count > 0 ? speechCases.Count(m => m.ExactMatch) * 100.0 / speechCases.Count : 0;
-        double properExact = properNumCases.Count > 0 ? properNumCases.Count(m => m.ExactMatch) * 100.0 / properNumCases.Count : 0;
+        // API エラーは精度ではないので平均から外す。CER=1.0 として混ぜると数字が読めなくなる
+        var scored = speechCases.Where(m => m.Succeeded).ToList();
+        var scoredProperNum = properNumCases.Where(m => m.Succeeded).ToList();
+        int failedCount = speechCases.Count - scored.Count;
+
+        double avgCer = scored.Count > 0 ? scored.Average(m => m.Cer) : 0;
+        double exactRate = scored.Count > 0 ? scored.Count(m => m.ExactMatch) * 100.0 / scored.Count : 0;
+        double properExact = scoredProperNum.Count > 0 ? scoredProperNum.Count(m => m.ExactMatch) * 100.0 / scoredProperNum.Count : 0;
         int silenceFpCount = silenceCases.Count(m => m.SilenceFalsePositive);
         double p50 = EvalMetrics.Percentile(latencies, 0.50);
         double p95 = EvalMetrics.Percentile(latencies, 0.95);
@@ -313,10 +368,11 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
         var (_, estUsdPerCall) = BudgetGuard.EstimateCost(engine.ProviderKind, engine.DisplayName, avgDur);
 
         Console.WriteLine($"\n--- Summary: {engine.DisplayName} ---");
-        Console.WriteLine($"  Samples: {speechCases.Count} speech + {silenceCases.Count} silence");
+        Console.WriteLine($"  Samples: {scored.Count} scored speech + {silenceCases.Count} silence"
+            + (failedCount > 0 ? $"   ※API エラー {failedCount} 件は平均から除外（測れていない）" : ""));
         Console.WriteLine($"  Avg CER: {avgCer:P1}");
         Console.WriteLine($"  Exact match (no-edit rate): {exactRate:F1}%");
-        Console.WriteLine($"  Proper noun / Product / Numbers exact rate: {properExact:F1}%");
+        Console.WriteLine($"  Proper noun / Product / Numbers exact rate: {properExact:F1}%  ({scoredProperNum.Count(m => m.ExactMatch)}/{scoredProperNum.Count})");
         Console.WriteLine($"  Silence false positives: {silenceFpCount} / {silenceCases.Count}");
         Console.WriteLine($"  Latency p50={p50:F0}ms, p95={p95:F0}ms");
         Console.WriteLine($"  Est monthly cost (1,500 calls/mo @ avg {avgDur:F1}s): ¥{estUsdPerCall * 155 * 1500:F1}");
@@ -340,6 +396,25 @@ static byte[] GenerateTonePcm16(double seconds, double freqHz, double amplitude)
         pcm[i * 2 + 1] = (byte)((sample >> 8) & 0xFF);
     }
     return pcm;
+}
+
+static byte[] ApplyGainDb(byte[] pcm16, double db, out int clipped, string id)
+{
+    double factor = Math.Pow(10.0, db / 20.0);
+    var outBytes = new byte[pcm16.Length];
+    clipped = 0;
+    for (int i = 0; i + 1 < pcm16.Length; i += 2)
+    {
+        short sample = (short)(pcm16[i] | (pcm16[i + 1] << 8));
+        double v = sample * factor;
+        if (v > 32767.0 || v < -32768.0) clipped++;
+        short c = (short)Math.Clamp(v, -32768.0, 32767.0);
+        outBytes[i] = (byte)(c & 0xFF);
+        outBytes[i + 1] = (byte)((c >> 8) & 0xFF);
+    }
+    if (clipped > 0)
+        Console.WriteLine($"[{id}] 警告: ゲインで {clipped} サンプルが振り切れました（歪んでいる可能性があります）");
+    return outBytes;
 }
 
 static string? GetOption(string[] args, string name)

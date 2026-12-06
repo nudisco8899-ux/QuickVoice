@@ -70,7 +70,7 @@
     .shell[data-state="idle"]         { --w: 196px; --h: 44px;  --r: var(--radius-pill, 999px); cursor: pointer; }
     .shell[data-state="recording"]    { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); cursor: pointer; }
     .shell[data-state="transcribing"] { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
-    .shell[data-state="commit"]       { --w: 448px; --h: 136px; --r: var(--radius-lg, 26px); }
+    .shell[data-state="commit"]       { --w: 448px; --h: 140px; --r: var(--radius-lg, 26px); }
     .shell[data-state="error"]        { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
 
     /* prepare 時の初期姿勢（1フレーム目にアニメーション前の姿を見せない） */
@@ -122,8 +122,8 @@
     /* ホバー時のみ現れる控えめな補助操作（設定・閉じる：絵文字なし線画SVG） */
     .hover-tools {
       position: absolute;
-      top: 6px;
-      right: 10px;
+      top: 4px;
+      right: 8px;
       display: flex;
       align-items: center;
       gap: 4px;
@@ -205,21 +205,6 @@
     }
     @keyframes livePulse { 0%,100% { transform: scale(1); opacity: 1 } 50% { transform: scale(.84); opacity: .6 } }
 
-    .ring {
-      position: absolute;
-      inset: -8px;
-      border-radius: var(--radius-pill, 999px);
-      border: 1.5px solid var(--voice-200);
-      opacity: 0;
-    }
-    .shell[data-state="idle"]:not(.hidden) .ring {
-      animation: breathe var(--dur-breath, 2400ms) ease-in-out infinite;
-    }
-    .shell[data-state="idle"]:not(.hidden) .gl-mic svg {
-      animation: breatheGlyph var(--dur-breath, 2400ms) ease-in-out infinite;
-    }
-    @keyframes breathe { 0%,100% { opacity: 0; transform: scale(.9) } 50% { opacity: .35; transform: scale(1.06) } }
-    @keyframes breatheGlyph { 0%,100% { transform: scale(1) } 50% { transform: scale(1.045) } }
 
     /* 中央：レイヤーをクロスフェード（旧 120ms / 新 delay 90ms 200ms） */
     .center { position: relative; flex: 1 1 auto; height: 100%; min-width: 0; }
@@ -302,7 +287,7 @@
       height: 4px;
       border-radius: 2px;
       background: var(--track);
-      margin-right: 10px;
+      margin-right: 12px;
       flex: 0 0 auto;
     }
     .thinkline i {
@@ -342,11 +327,7 @@
     }
     .tl-timer { color: var(--ink-70); font-variant-numeric: tabular-nums; }
     .tl-badge {
-      padding: 2px 8px;
-      border-radius: var(--radius-pill, 999px);
-      background: var(--glass-200);
-      border: 1px solid var(--glass-edge);
-      color: var(--ink-70);
+      color: var(--ink-45);
       top: 0;
     }
     .tl-badge.swapping {
@@ -355,7 +336,7 @@
       transition: opacity 90ms var(--ease-exit), transform 90ms var(--ease-exit) !important;
     }
     .tl-action {
-      padding: 2px 9px;
+      padding: 2px 8px;
       border-radius: var(--radius-xs, 6px);
       border: 1px solid var(--glass-edge);
       background: var(--glass-200);
@@ -369,7 +350,7 @@
     .tl-action:active { transform: scale(.97); }
     .tl-action:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
 
-    /* 認識結果（確定状態：16px、2行ぶん 74px 固定確保、3行以上は内側スクロール） */
+    /* 認識結果（確定状態：16px、2行ぶん 78px 固定確保、3行以上は内側スクロール） */
     .reveal {
       max-height: 0;
       opacity: 0;
@@ -387,14 +368,14 @@
     }
     .result-text {
       margin: 0;
-      padding: 10px 12px;
+      padding: 12px;
       border-radius: var(--radius-md, 14px);
       background: var(--glass-200);
       border: 1px solid var(--glass-edge);
       color: var(--ink-100);
       user-select: text;
-      min-height: 74px;
-      max-height: 74px;
+      min-height: 78px;
+      max-height: 78px;
       overflow-y: auto;
       word-break: break-word;
     }
@@ -407,7 +388,7 @@
       .shell.leaving {
         transition-duration: 120ms, 120ms, 120ms, calc(var(--dur-swap, 180ms) * 0.8), 120ms;
       }
-      .ring, .gl-mic svg, .gl-dot::after, .thinkline i, .wave.entering i {
+      .gl-dot::after, .thinkline i, .wave.entering i {
         animation: none !important;
       }
     }
@@ -432,7 +413,6 @@
 
       <div class="row">
         <div class="lead">
-          <span class="ring" aria-hidden="true"></span>
           <span class="gl gl-mic on" aria-hidden="true">
             <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/>

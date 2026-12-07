@@ -1,9 +1,7 @@
 # QuickVoice — 短文入力向け音声入力アプリ（Windows 11）
 
 ブラウザ内外を問わず、日本語の短文（メモ・下書き・指示文・検索語）を音声で素早く入力し、確定テキストをクリップボードへコピーする常駐型デスクトップアプリです。  
-**クラウド STT（主経路）＋ ローカル whisper.cpp（従経路・遅延起動フォールバック）** のハイブリッド構成で、低遅延・高精度・月額数百円以内（予算ガード付き）を両立します。
-
----
+**クラウド STT（主経路）＋ ローカル whisper.cpp（従経路・遅延起動フォールバック）** のハイブリッド構成です。手元の35発話で測った Groq 経路の応答は p50 345ms、月1,500回想定の推定コストは ¥25.8（上限 ¥500 の予算ガードつき）。
 
 ## クイックスタート（開発環境不要の単体実行）
 
@@ -17,8 +15,6 @@
 4. **`Ctrl + Alt + Space`**（設定で変更可能）を押すと、前面アプリのフォーカスを奪わずに録音開始します。話し終わったらもう一度 **`Ctrl + Alt + Space`** で録音停止 → 認識 → クリップボードへコピー → 自動で非表示になります。
 5. 途中でやめたいときは **`Esc`** を押すと即キャンセルされます（キャンセル後にクリップボードが書き換わることはありません）。
 
----
-
 ## 主な機能と設計
 
 - **非アクティブ表示**: `WS_EX_NOACTIVATE` / `SW_SHOWNOACTIVATE` / `WM_MOUSEACTIVATE(MA_NOACTIVATE)` により、ブラウザやエディタからフォーカスを奪いません。
@@ -31,30 +27,44 @@
 - **ローカルワーカーの自動解放**: 通常待機時は未起動（RAM/VRAM 0）。初回ローカル認識時に遅延ロードし、既定 **5 分** アイドル・PC ロック・スリープ復帰・全画面アプリ検出時にプロセスごと終了してメモリを完全に解放します。
 - **多層空入力・誤爆ガード**: 録音長下限（0.4秒）・VAD 発話判定（無音はクラウド送信しない）・信頼度（`no_speech_prob` / `avg_logprob`）・空白除去後チェック。「はい」などの正当な極短文は落としません。
 - **クリップボード安全確定**: 20ms × 5 回リトライ。最終失敗時は結果テキストと「再コピー」ボタンを表示して黙って消えません。設定で Windows クリップボード履歴（Win+V）やクラウド同期からの除外も選べます。
+- **送信前のピーク正規化**: 目標 -14 dBFS、ゲイン上限 +18dB、ピーク -45 dBFS 未満は増幅しません。VAD と誤爆ガードの判定より後に掛けるので誤爆特性は変わりません。録音レベルが低い環境で平均 CER が 14.7% → 10.7% に下がりました。
+- **誤変換の置換表**: 語彙ヒント（prompt）を渡しても直らない固有名詞・技術用語を、確定テキストに対して後段で置換します（`Dappi`→`DPAPI` など既定9件、設定で追加可）。平均 CER が 10.7% → 8.4%。実在する一般語は誤爆するため既定表に入れていません。
+- **録音オーバーレイ**: 画面下中央に出る単一の面が、待機・録音中・認識中・確定・失敗の5状態を形状モーフィングで行き来します。波形は音量に連動して右から左へ流れます。仕様は `docs/design/`。
 
----
-
-## M0 評価セット録音＆ベンチマーク（自分の声で実測する）
+## 評価セットの録音とベンチマーク
 
 `eval/prompts_ja.json` に日本語短文・固有名詞・製品名・日英混在・数字・無音/雑音の計 35 発話を用意しています。
 
 ```powershell
 # 1. 自分の声で 35 発話を録音（eval/recordings/ へ保存）
-C:\Users\sonic\.dotnet\dotnet.exe run --project src\QuickVoice.Bench -- record
+dotnet run --project src\QuickVoice.Bench -- record
 
-# 2. Groq とローカル whisper.cpp を同一 WAV で比較計測（CER・無修正率・p50/p95・無音誤確定・推定月額）
-$env:GROQ_API_KEY = "gsk_..."
-C:\Users\sonic\.dotnet\dotnet.exe run --project src\QuickVoice.Bench -- run --providers groq,local
+# 2. 計測。GROQ_API_KEY には Groq Console で発行した実際のキーを入れる
+$env:GROQ_API_KEY = "<Groq Console で発行したキー>"
+dotnet run --project src\QuickVoice.Bench -- run --providers groq,local --normalize
 ```
 
----
+CER・無修正率・p50/p95・無音誤確定・推定月額が出ます。クラウドの無料枠は 20 RPM なので、呼び出し間隔は既定で 3.2 秒空きます（35発話で約2分）。
+
+録音と計測のオプション:
+
+| | |
+|---|---|
+| `--only 31` / `--only 09,28,31` | 指定した id だけ録音し直す（`record` 側） |
+| `--normalize` | 製品と同じピーク正規化を VAD の後に掛ける |
+| `--gain-db 12` | 録音ファイルはそのままに、計測時だけ音量を持ち上げる（実験用） |
+| `--no-dict` | 誤変換置換表を切って差分を見る |
+| `--delay-ms` | クラウド呼び出しの間隔（既定 3200ms） |
+
+`.NET` に PATH が通っていない環境では `dotnet` をフルパス（例: `C:\Users\<user>\.dotnet\dotnet.exe`）に読み替えてください。
 
 ## プロジェクト構成
 
 - `src/QuickVoice.Core` — WASAPI 録音・リサンプル・VAD・Ogg/Opus 圧縮・`ISttEngine`（Groq / OpenAI / Google V2 / whisper-server）・多層ガード・後処理パイプライン・予算ガード・DPAPI シークレット保管・CER 計測
 - `src/QuickVoice.Host` — WinForms + WebView2 常駐ホスト（トレイ・ホットキー・非アクティブ表示・状態機械・セッション競合制御・クリップボード書込）
 - `src/QuickVoice.Bench` — M0 評価セット録音・マルチプロバイダー比較・スモーク検証 CLI
-- `src/QuickVoice.Tests` — xUnit 自動テスト（10 テスト）
+- `src/QuickVoice.Tests` — xUnit 自動テスト（14 テスト）
 - `runtime/` — `whisper-server.exe`（CPU x64）および `ggml-small-q5_1.bin`
 - `publish/win-x64/` — self-contained 発行物（開発環境不要で単独起動可能）
 - `docs/M0-report.md` — M0 調査・技術スパイク・実測レポート
+- `docs/design/` — 録音オーバーレイと設定画面の UI 仕様（トークン・モーション・状態機械・実装ノート・動く参照実装）。`INDEX.md` が入口

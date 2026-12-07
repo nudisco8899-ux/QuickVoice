@@ -8,7 +8,6 @@
       <div class="shell" id="shell" data-state="idle">
         <div class="row">
           <div class="lead">
-            <span class="ring" aria-hidden="true"></span>
             <span class="gl gl-mic on" aria-hidden="true">
               <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.2a5.5 5.5 0 0 0 11 0"/><path d="M10 14.7V17"/>
@@ -125,11 +124,6 @@
   .shell[data-state="recording"] .gl-dot::after { animation: livePulse 1600ms ease-in-out infinite; }
   @keyframes livePulse { 0%,100% { transform: scale(1); opacity: 1 } 50% { transform: scale(.84); opacity: .6 } }
 
-  .ring { position: absolute; inset: -8px; border-radius: var(--radius-pill, 999px); border: 1.5px solid var(--voice-200); opacity: 0; }
-  .shell[data-state="idle"] .ring { animation: breathe var(--dur-breath, 2400ms) ease-in-out infinite; }
-  .shell[data-state="idle"] .gl-mic svg { animation: breatheGlyph var(--dur-breath, 2400ms) ease-in-out infinite; }
-  @keyframes breathe { 0%,100% { opacity: 0; transform: scale(.9) } 50% { opacity: .9; transform: scale(1.06) } }
-  @keyframes breatheGlyph { 0%,100% { transform: scale(1) } 50% { transform: scale(1.045) } }
 
   /* 中央：レイヤーをクロスフェード */
   .center { position: relative; flex: 1 1 auto; height: 100%; min-width: 0; }
@@ -183,7 +177,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .shell { transition-duration: 120ms, 120ms, 120ms, var(--dur-swap, 180ms), 120ms; }
-    .ring, .gl-mic svg, .gl-dot::after, .thinkline i { animation: none !important; }
+    .gl-dot::after, .thinkline i { animation: none !important; }
   }
 </style>
 

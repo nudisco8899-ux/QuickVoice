@@ -60,7 +60,6 @@
   --dur-swap: 180ms;
   --dur-morph: 420ms;
   --dur-reveal: 320ms;
-  --dur-breath: 2400ms;
   --ease-morph: cubic-bezier(0.22,0.90,0.24,1.00);
   --ease-swap: cubic-bezier(0.33,0.00,0.20,1.00);
   --ease-exit: cubic-bezier(0.40,0.00,1.00,1.00);

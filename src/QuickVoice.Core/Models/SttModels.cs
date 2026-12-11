@@ -4,6 +4,7 @@ public enum SttProviderKind
 {
     Groq,
     OpenAi,
+    Gemini,
     GoogleV2,
     LocalWhisper
 }

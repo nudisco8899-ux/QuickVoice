@@ -49,6 +49,15 @@ public sealed class LocalRuleTextProcessor : ITranscriptProcessor
 
     private static readonly Regex MultiSpaceRegex = new(@"[ \t]{2,}", RegexOptions.Compiled);
 
+    // 日本語文字同士・日本語と数字の間の不要な半角スペースを除去（英単語間スペースは維持）
+    private static readonly Regex JaJaSpaceRegex = new(
+        @"(?<=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}ー々、。]) +(?=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}ー々0-9、。])",
+        RegexOptions.Compiled);
+
+    private static readonly Regex DigitJaSpaceRegex = new(
+        @"(?<=[0-9]) +(?=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}ー々])",
+        RegexOptions.Compiled);
+
     public string Name => "LocalRuleTextProcessor";
     public bool Enabled { get; set; } = true;
     public bool RemoveFillers { get; set; } = true;
@@ -73,6 +82,8 @@ public sealed class LocalRuleTextProcessor : ITranscriptProcessor
         }
 
         s = MultiSpaceRegex.Replace(s, " ").Trim();
+        s = JaJaSpaceRegex.Replace(s, string.Empty);
+        s = DigitJaSpaceRegex.Replace(s, string.Empty);
         return Task.FromResult(s);
     }
 }

@@ -10,10 +10,13 @@ public sealed class AppSettings
     public bool LocalOnlyMode { get; set; } = false;
 
     [JsonConverter(typeof(JsonStringEnumConverter))]
-    public SttProviderKind CloudProvider { get; set; } = SttProviderKind.Groq;
+    public SttProviderKind CloudProvider { get; set; } = SttProviderKind.Gemini;
 
     public string GroqModel { get; set; } = "whisper-large-v3-turbo";
     public string OpenAiModel { get; set; } = "gpt-4o-mini-transcribe";
+    public string GeminiModel { get; set; } = "gemini-transcribe-1";
+    /// <summary>Gemini Transcribe のモード: "smart"（既定・句読点/言い直し/用語補正）または "verbatim"。</summary>
+    public string GeminiTranscriptionMode { get; set; } = "smart";
     public string GoogleProjectId { get; set; } = string.Empty;
     public string GoogleLocation { get; set; } = "global";
     public string GoogleModel { get; set; } = "short";
@@ -24,7 +27,7 @@ public sealed class AppSettings
     public double MinRecordingSeconds { get; set; } = 0.4;
 
     /// <summary>固有名詞・技術用語のユーザー辞書（カンマまたは改行区切り）。全プロバイダーのヒントへ共通流し込み。</summary>
-    public string UserDictionary { get; set; } = "Antigravity, WebView2, whisper.cpp, DPAPI, Groq, Ryzen";
+    public string UserDictionary { get; set; } = "Antigravity, WebView2, whisper.cpp, DPAPI, Groq, Ryzen, README, CHANGELOG";
 
     /// <summary>確定テキストの誤変換置換表。1 行 1 件、`誤り=>正しい`。語彙ヒントでは直らない分をここで潰す。</summary>
     public string CorrectionDictionary { get; set; } = string.Join("\n", new[]
@@ -63,6 +66,7 @@ public sealed class AppSettings
     public double LlmBudgetCutoffRatio { get; set; } = 0.80; // 月間予算の 80% に達したら整文だけ自動停止
     public string GroqLlmModel { get; set; } = "openai/gpt-oss-20b";
     public string OpenAiLlmModel { get; set; } = "gpt-4o-mini";
+    public string GeminiLlmModel { get; set; } = "gemini-3.5-flash-lite";
     public int LlmTimeoutMs { get; set; } = 2500;
 
     // ホットキー（既定: Ctrl+Alt+Space。Ctrl+Shift+Space は Windows IME 等と競合しやすいため回避）

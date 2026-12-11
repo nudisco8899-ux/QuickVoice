@@ -13,12 +13,12 @@ public sealed class SimpleVad
     public const int SamplesPerFrame = WavEncoder.TargetSampleRate * FrameDurationMs / 1000; // 320
     public const int BytesPerFrame = SamplesPerFrame * 2; // 640
 
-    public double RmsThreshold { get; set; } = 0.012; // 約 -38 dBFS
+    public double RmsThreshold { get; set; } = 0.008; // 約 -42 dBFS（小声マイクでも語頭・語尾を落としにくくする）
     public double MaxNoiseFloorRms { get; set; } = 0.025; // 発話自体をノイズフロアと誤認しないための上限
     public double AdaptiveNoiseMultiplier { get; set; } = 2.6;
     public int MinSpeechFrames { get; set; } = 4; // 80ms 以上の発話
-    public int PaddingFramesBefore { get; set; } = 12; // 240ms
-    public int PaddingFramesAfter { get; set; } = 15;  // 300ms
+    public int PaddingFramesBefore { get; set; } = 20; // 400ms
+    public int PaddingFramesAfter { get; set; } = 25;  // 500ms
 
     public VadAnalysisResult AnalyzeAndTrim(byte[] pcm16Mono16k)
     {
@@ -103,8 +103,17 @@ public sealed class SimpleVad
                 false);
         }
 
-        int trimStartFrame = Math.Max(0, firstSpeech - PaddingFramesBefore);
-        int trimEndFrame = Math.Min(totalFrames - 1, lastSpeech + PaddingFramesAfter);
+        // ヒステリシス拡張: 発話が確定した後は、より低い閾値で語頭・語尾の弱い子音や末尾数字まで残す
+        double boundaryThreshold = Math.Max(0.0025, Math.Max(cappedNoiseFloor * 1.5, effectiveThreshold * 0.25));
+        int expandedStart = firstSpeech;
+        while (expandedStart > 0 && frameRms[expandedStart - 1] >= boundaryThreshold)
+            expandedStart--;
+        int expandedEnd = lastSpeech;
+        while (expandedEnd + 1 < totalFrames && frameRms[expandedEnd + 1] >= boundaryThreshold)
+            expandedEnd++;
+
+        int trimStartFrame = Math.Max(0, expandedStart - PaddingFramesBefore);
+        int trimEndFrame = Math.Min(totalFrames - 1, expandedEnd + PaddingFramesAfter);
         int trimStartByte = trimStartFrame * BytesPerFrame;
         int trimLengthBytes = (trimEndFrame - trimStartFrame + 1) * BytesPerFrame;
         if (trimStartByte + trimLengthBytes > pcm16Mono16k.Length)

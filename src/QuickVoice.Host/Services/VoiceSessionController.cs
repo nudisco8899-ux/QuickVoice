@@ -129,6 +129,7 @@ public sealed class VoiceSessionController : IDisposable
         _llmProcessor.PreferredProvider = updated.CloudProvider;
         _llmProcessor.GroqModel = updated.GroqLlmModel;
         _llmProcessor.OpenAiModel = updated.OpenAiLlmModel;
+        _llmProcessor.GeminiModel = updated.GeminiLlmModel;
         _llmProcessor.BudgetCutoffRatio = Math.Clamp(updated.LlmBudgetCutoffRatio, 0.10, 0.99);
         _llmProcessor.Timeout = TimeSpan.FromMilliseconds(Math.Clamp(updated.LlmTimeoutMs, 800, 10000));
         _llmProcessor.UserDictionary = updated.UserDictionary ?? string.Empty;
@@ -343,7 +344,10 @@ public sealed class VoiceSessionController : IDisposable
             }
 
             string finalText = localText;
-            if (_settings.EnableLlmRefine && !_settings.LocalOnlyMode && _settings.CloudConsentGranted)
+            bool handledByGeminiSmart = sttResult.Provider == SttProviderKind.Gemini
+                                     && sttResult.ModelName.Contains("transcribe", StringComparison.OrdinalIgnoreCase)
+                                     && string.Equals(_settings.GeminiTranscriptionMode, "smart", StringComparison.OrdinalIgnoreCase);
+            if (_settings.EnableLlmRefine && !handledByGeminiSmart && !_settings.LocalOnlyMode && _settings.CloudConsentGranted)
             {
                 if (IsSessionValid(sessionId))
                     EmitState("文章を軽く整えています...", isError: false,
@@ -583,10 +587,16 @@ public sealed class VoiceSessionController : IDisposable
         });
     }
 
+    private string? GetGeminiApiKey() =>
+        _secretStore.GetSecret("gemini_api_key")
+        ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY")
+        ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY", EnvironmentVariableTarget.User);
+
     private string? GetLlmApiKey(SttProviderKind provider) => provider switch
     {
         SttProviderKind.Groq => _secretStore.GetSecret("groq_api_key"),
         SttProviderKind.OpenAi => _secretStore.GetSecret("openai_api_key"),
+        SttProviderKind.Gemini => GetGeminiApiKey(),
         _ => null
     };
 
@@ -607,6 +617,13 @@ public sealed class VoiceSessionController : IDisposable
                     ModelName = _settings.OpenAiModel,
                     Timeout = timeout
                 },
+            SttProviderKind.Gemini when !string.IsNullOrWhiteSpace(GetGeminiApiKey()) =>
+                new GeminiSttEngine(GetGeminiApiKey, _httpClient)
+                {
+                    ModelName = _settings.GeminiModel,
+                    TranscriptionMode = _settings.GeminiTranscriptionMode,
+                    Timeout = timeout
+                },
             SttProviderKind.GoogleV2 when _secretStore.HasSecret("google_access_token") && !string.IsNullOrWhiteSpace(_settings.GoogleProjectId) =>
                 new GoogleV2SttEngine(() => _secretStore.GetSecret("google_access_token"), _httpClient)
                 {
@@ -623,6 +640,7 @@ public sealed class VoiceSessionController : IDisposable
     {
         SttProviderKind.Groq => _settings.GroqModel,
         SttProviderKind.OpenAi => _settings.OpenAiModel,
+        SttProviderKind.Gemini => _settings.GeminiModel,
         SttProviderKind.GoogleV2 => _settings.GoogleModel,
         _ => string.Empty
     };
@@ -660,6 +678,7 @@ public sealed class VoiceSessionController : IDisposable
             {
                 SttProviderKind.Groq => "Groq",
                 SttProviderKind.OpenAi => "OpenAI",
+                SttProviderKind.Gemini => "Gemini",
                 SttProviderKind.GoogleV2 => "Google",
                 _ => "ローカル"
             });

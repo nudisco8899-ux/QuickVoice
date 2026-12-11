@@ -244,9 +244,26 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
     string providersArg = GetOption(extraArgs, "--providers") ?? "local";
     var providerNames = providersArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    string? groqKey = GetOption(extraArgs, "--groq-key") ?? Environment.GetEnvironmentVariable("GROQ_API_KEY");
-    string? openAiKey = GetOption(extraArgs, "--openai-key") ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-    string? googleToken = GetOption(extraArgs, "--google-token") ?? Environment.GetEnvironmentVariable("GOOGLE_ACCESS_TOKEN");
+    var secretStore = new SecretStore(AppPaths.SecretsFilePath);
+    string? groqKey = GetOption(extraArgs, "--groq-key")
+                   ?? Environment.GetEnvironmentVariable("GROQ_API_KEY")
+                   ?? Environment.GetEnvironmentVariable("GROQ_API_KEY", EnvironmentVariableTarget.User)
+                   ?? secretStore.GetSecret("groq_api_key");
+    string? openAiKey = GetOption(extraArgs, "--openai-key")
+                     ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY")
+                     ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY", EnvironmentVariableTarget.User)
+                     ?? secretStore.GetSecret("openai_api_key");
+    string? geminiKey = GetOption(extraArgs, "--gemini-key")
+                     ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY")
+                     ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY", EnvironmentVariableTarget.User)
+                     ?? Environment.GetEnvironmentVariable("GOOGLE_API_KEY")
+                     ?? Environment.GetEnvironmentVariable("GOOGLE_API_KEY", EnvironmentVariableTarget.User)
+                     ?? secretStore.GetSecret("gemini_api_key");
+    string geminiModel = GetOption(extraArgs, "--gemini-model") ?? "gemini-transcribe-1";
+    string? onlyId = GetOption(extraArgs, "--only");
+    string? googleToken = GetOption(extraArgs, "--google-token")
+                       ?? Environment.GetEnvironmentVariable("GOOGLE_ACCESS_TOKEN")
+                       ?? secretStore.GetSecret("google_access_token");
     string? googleProj = GetOption(extraArgs, "--google-project") ?? Environment.GetEnvironmentVariable("GOOGLE_PROJECT_ID");
 
     using var worker = new WhisperWorkerManager(whisperExe, modelPath) { Threads = 6, UseGpu = false };
@@ -259,13 +276,19 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
                 engines.Add(new WhisperServerSttEngine(worker));
                 break;
             case "groq":
-                engines.Add(new GroqSttEngine(() => groqKey) { Timeout = TimeSpan.FromSeconds(10) });
+                engines.Add(new GroqSttEngine(() => groqKey) { Timeout = TimeSpan.FromSeconds(15) });
                 break;
             case "openai":
-                engines.Add(new OpenAiSttEngine(() => openAiKey) { Timeout = TimeSpan.FromSeconds(10) });
+                engines.Add(new OpenAiSttEngine(() => openAiKey) { Timeout = TimeSpan.FromSeconds(15) });
+                break;
+            case "gemini":
+                engines.Add(new GeminiSttEngine(() => geminiKey) { ModelName = geminiModel, TranscriptionMode = "verbatim", Timeout = TimeSpan.FromSeconds(15) });
+                break;
+            case "gemini-smart":
+                engines.Add(new GeminiSttEngine(() => geminiKey) { ModelName = geminiModel, TranscriptionMode = "smart", Timeout = TimeSpan.FromSeconds(15) });
                 break;
             case "google":
-                engines.Add(new GoogleV2SttEngine(() => googleToken) { ProjectId = googleProj ?? "", Timeout = TimeSpan.FromSeconds(10) });
+                engines.Add(new GoogleV2SttEngine(() => googleToken) { ProjectId = googleProj ?? "", Timeout = TimeSpan.FromSeconds(15) });
                 break;
         }
     }
@@ -274,7 +297,7 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
     var guard = new TranscriptGuard();
     var postProc = new LocalRuleTextProcessor { Enabled = true, RemoveFillers = true };
     var dictProc = new DictionaryReplaceProcessor { Enabled = !noDict, Rules = new AppSettings().CorrectionDictionary };
-    const string dictHint = "Antigravity, WebView2, TrySuspend, whisper.cpp, small-q5_1, Groq, whisper-large-v3-turbo, Ryzen 5 5500, GTX 1660 Super, DPAPI, GitHub, Pull Request, TypeScript, Docker Compose, 西日暮里, 御徒町";
+    const string dictHint = "Antigravity, WebView2, TrySuspend, whisper.cpp, small-q5_1, Groq, whisper-large-v3-turbo, Ryzen 5 5500, GTX 1660 Super, DPAPI, GitHub, Pull Request, README, CHANGELOG, TypeScript, Docker Compose, 西日暮里, 御徒町";
 
     int delayOverrideMs = int.TryParse(GetOption(extraArgs, "--delay-ms"), out int dms) ? dms : -1;
 
@@ -291,6 +314,9 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
 
         foreach (var item in prompts)
         {
+            if (!string.IsNullOrWhiteSpace(onlyId) && !string.Equals(item.Id, onlyId, StringComparison.OrdinalIgnoreCase))
+                continue;
+
             string wavPath = Path.Combine(recordingsDir, $"{item.Id}_{item.Category}.wav");
             if (!File.Exists(wavPath)) continue;
 
@@ -339,7 +365,10 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
                 bool silenceFp = isSilenceCase && !string.IsNullOrWhiteSpace(finalText);
 
                 metrics.Add(new EvalSampleMetrics(item.Id, item.Category, item.Text, finalText, cer, exact, silenceFp, res.ElapsedMs, vadRes.TrimmedDurationSeconds, true, null));
-                Console.WriteLine($"[{item.Id}] {res.ElapsedMs,5:F0}ms CER={cer:F2} | '{finalText}' (ref: '{item.Text}')");
+                string usageNote = engine is GeminiSttEngine ge && (ge.LastInputTokens.HasValue || ge.LastOutputTokens.HasValue)
+                    ? $" [tok in={ge.LastInputTokens} out={ge.LastOutputTokens}]"
+                    : "";
+                Console.WriteLine($"[{item.Id}] {res.ElapsedMs,5:F0}ms CER={cer:F2} | '{finalText}' (ref: '{item.Text}'){usageNote}");
             }
             catch (Exception ex)
             {
@@ -374,8 +403,28 @@ static async Task<int> RunBenchmarkAsync(string promptsPath, string recordingsDi
         Console.WriteLine($"  Exact match (no-edit rate): {exactRate:F1}%");
         Console.WriteLine($"  Proper noun / Product / Numbers exact rate: {properExact:F1}%  ({scoredProperNum.Count(m => m.ExactMatch)}/{scoredProperNum.Count})");
         Console.WriteLine($"  Silence false positives: {silenceFpCount} / {silenceCases.Count}");
+        Console.WriteLine($"  API failures: {failedCount}");
         Console.WriteLine($"  Latency p50={p50:F0}ms, p95={p95:F0}ms");
         Console.WriteLine($"  Est monthly cost (1,500 calls/mo @ avg {avgDur:F1}s): ¥{estUsdPerCall * 155 * 1500:F1}");
+
+        // 数字・固有名詞の誤り詳細（発話 ID 付き）
+        var digitRegex = new System.Text.RegularExpressions.Regex(@"\d+(?:[.,]\d+)*");
+        var digitMismatches = scored.Where(m =>
+        {
+            var rDigits = digitRegex.Matches(m.Reference.Normalize(System.Text.NormalizationForm.FormKC)).Select(x => x.Value.Replace(",", "")).ToList();
+            if (rDigits.Count == 0) return false;
+            var hDigits = digitRegex.Matches(m.Hypothesis.Normalize(System.Text.NormalizationForm.FormKC)).Select(x => x.Value.Replace(",", "")).ToList();
+            return !rDigits.SequenceEqual(hDigits);
+        }).ToList();
+
+        Console.WriteLine($"  Digit mismatches ({digitMismatches.Count}):");
+        foreach (var dm in digitMismatches)
+            Console.WriteLine($"    [{dm.Id}] ({dm.Category}) hyp='{dm.Hypothesis}' | ref='{dm.Reference}'");
+
+        var properMismatches = scored.Where(m => m.Category is "proper_noun" or "product_tech" or "ja_en_mix" && !m.ExactMatch).ToList();
+        Console.WriteLine($"  Proper/Tech/JaEn mismatches ({properMismatches.Count}):");
+        foreach (var pm in properMismatches)
+            Console.WriteLine($"    [{pm.Id}] ({pm.Category}) CER={pm.Cer:F2} hyp='{pm.Hypothesis}' | ref='{pm.Reference}'");
     }
 
     worker.ReleaseNow("benchmark finished");

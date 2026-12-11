@@ -259,6 +259,9 @@ public sealed class CoreRequirementsTests
 
         proc.RemoveFillers = false;
         Assert.Equal("えーっと、明日の予定を確認", await proc.ProcessAsync("  えーっと、明日の予定を確認  ", CancellationToken.None));
+        Assert.Equal("今日の午後は外出しています。", await proc.ProcessAsync("今日の午後は外出し て い ます。", CancellationToken.None));
+        Assert.Equal("12月15日の14時30分", await proc.ProcessAsync("12 月 15 日の 14 時 30 分", CancellationToken.None));
+        Assert.Equal("Ryzen 5 5500と Pull Request を確認", await proc.ProcessAsync("Ryzen 5 5500 と Pull Request を確認", CancellationToken.None));
     }
 
     [Fact]
@@ -291,6 +294,9 @@ public sealed class CoreRequirementsTests
         Assert.False(s.PlayStartSound);
         Assert.True(s.EnableLlmRefine);
         Assert.Equal(0.80, s.LlmBudgetCutoffRatio);
+        Assert.Equal(SttProviderKind.Gemini, s.CloudProvider);
+        Assert.Equal("gemini-transcribe-1", s.GeminiModel);
+        Assert.Equal("smart", s.GeminiTranscriptionMode);
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler
@@ -430,6 +436,148 @@ public sealed class CoreRequirementsTests
             string timeoutRes = await refiner.ProcessAsync("テスト文章です", CancellationToken.None);
             Assert.Equal("テスト文章です", timeoutRes);
             Assert.Equal(1, slowHandler.CallCount);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
+    [Fact]
+    public async Task GeminiSttEngine_TranscribeModel_SendsOggAudioAndVocabWithStoreFalse()
+    {
+        string? capturedUrl = null;
+        string? capturedApiKey = null;
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            capturedUrl = req.RequestUri?.ToString();
+            if (req.Headers.TryGetValues("x-goog-api-key", out var vals))
+                capturedApiKey = vals.FirstOrDefault();
+
+            string json = """
+            {
+              "id": "int_123",
+              "status": "completed",
+              "steps": [
+                {
+                  "type": "model_output",
+                  "content": [
+                    { "type": "text", "text": "明日の会議を確認します" }
+                  ]
+                }
+              ]
+            }
+            """;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            });
+        });
+
+        using var http = new HttpClient(handler);
+        var engine = new GeminiSttEngine(() => "test_gemini_key", http)
+        {
+            ModelName = "gemini-transcribe-1",
+            TranscriptionMode = "smart",
+            Timeout = TimeSpan.FromSeconds(5)
+        };
+
+        byte[] pcm = MakeSpeechLikePcm(1.2);
+        var sttReq = new SttRequest(Guid.NewGuid(), pcm, 1.2, "ja", "Antigravity, QuickVoice");
+        var res = await engine.TranscribeAsync(sttReq, CancellationToken.None);
+
+        Assert.Equal(SttProviderKind.Gemini, res.Provider);
+        Assert.Equal("gemini-transcribe-1", res.ModelName);
+        Assert.Equal("Gemini (gemini-transcribe-1, smart)", engine.DisplayName);
+        Assert.Equal("明日の会議を確認します", res.Text);
+        Assert.Equal("https://generativelanguage.googleapis.com/v1beta/interactions", capturedUrl);
+        Assert.Equal("test_gemini_key", capturedApiKey);
+        Assert.NotNull(handler.LastRequestBody);
+        Assert.Contains("\"model\":\"gemini-transcribe-1\"", handler.LastRequestBody);
+        Assert.Contains("\"store\":false", handler.LastRequestBody);
+        Assert.Contains("\"mime_type\":\"audio/wav\"", handler.LastRequestBody);
+        Assert.Contains("\"ja-JP\"", handler.LastRequestBody);
+        Assert.Contains("\"mode\":\"smart\"", handler.LastRequestBody);
+        Assert.Contains("Antigravity", handler.LastRequestBody);
+    }
+
+    [Fact]
+    public async Task GeminiSttEngine_GeneralMultimodalModel_UsesV1InteractionsWithPrompt()
+    {
+        string? capturedUrl = null;
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            capturedUrl = req.RequestUri?.ToString();
+            string json = """
+            {
+              "steps": [
+                { "type": "thought", "summary": "listening" },
+                { "type": "model_output", "content": [ { "type": "text", "text": "はい、了解です" } ] }
+              ]
+            }
+            """;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            });
+        });
+
+        using var http = new HttpClient(handler);
+        var engine = new GeminiSttEngine(() => "test_gemini_key", http)
+        {
+            ModelName = "gemini-3.5-flash-lite"
+        };
+
+        var res = await engine.TranscribeAsync(new SttRequest(Guid.NewGuid(), MakeSpeechLikePcm(1.0), 1.0, "ja", ""), CancellationToken.None);
+        Assert.Equal("https://generativelanguage.googleapis.com/v1/interactions", capturedUrl);
+        Assert.Equal("はい、了解です", res.Text);
+        Assert.Contains("\"type\":\"text\"", handler.LastRequestBody);
+        Assert.Contains("\"store\":false", handler.LastRequestBody);
+    }
+
+    [Fact]
+    public async Task LlmRefiner_GeminiProvider_UsesInteractionsV1AndRecordsBudget()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"qv_llm_gem_{Guid.NewGuid():N}.json");
+        try
+        {
+            var budget = new BudgetGuard(tmp) { MonthlyBudgetJpy = 500, UsdToJpyRate = 155 };
+            string? capturedUrl = null;
+            string? capturedKey = null;
+            var handler = new StubHttpMessageHandler((req, _) =>
+            {
+                capturedUrl = req.RequestUri?.ToString();
+                if (req.Headers.TryGetValues("x-goog-api-key", out var vals))
+                    capturedKey = vals.FirstOrDefault();
+
+                string json = """
+                {
+                  "steps": [
+                    { "type": "model_output", "content": [ { "type": "text", "text": "会議の資料を確認してください。" } ] }
+                  ],
+                  "usage": { "total_input_tokens": 190, "total_output_tokens": 22 }
+                }
+                """;
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+                });
+            });
+
+            using var http = new HttpClient(handler);
+            var refiner = new LlmRefineTextProcessor(budget, p => p == SttProviderKind.Gemini ? "gem_key_123" : null, http)
+            {
+                Enabled = true,
+                LocalOnlyMode = false,
+                CloudConsentGranted = true,
+                PreferredProvider = SttProviderKind.Gemini,
+                GeminiModel = "gemini-3.5-flash-lite"
+            };
+
+            string refined = await refiner.ProcessAsync("会議の飼料を確認してください", CancellationToken.None);
+            Assert.Equal("会議の資料を確認してください。", refined);
+            Assert.Equal("https://generativelanguage.googleapis.com/v1/interactions", capturedUrl);
+            Assert.Equal("gem_key_123", capturedKey);
+            Assert.Contains("\"store\":false", handler.LastRequestBody);
+            Assert.Equal(1, budget.GetSnapshot().LlmRequestCount);
+            Assert.True(budget.GetSnapshot().EstimatedCostUsd > 0);
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }

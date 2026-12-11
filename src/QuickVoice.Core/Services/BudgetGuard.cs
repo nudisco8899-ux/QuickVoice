@@ -125,6 +125,9 @@ public sealed class BudgetGuard
             SttProviderKind.OpenAi when modelName.Contains("nano", StringComparison.OrdinalIgnoreCase) => (0.10, 0.40),
             SttProviderKind.OpenAi when modelName.Contains("mini", StringComparison.OrdinalIgnoreCase) => (0.15, 0.60),
             SttProviderKind.OpenAi => (2.00, 8.00),
+            SttProviderKind.Gemini when modelName.Contains("3.1-flash-lite", StringComparison.OrdinalIgnoreCase) => (0.25, 1.50),
+            SttProviderKind.Gemini when modelName.Contains("flash-lite", StringComparison.OrdinalIgnoreCase) => (0.30, 2.50),
+            SttProviderKind.Gemini => (0.75, 3.75),
             _ => (0.20, 0.60)
         };
 
@@ -220,6 +223,24 @@ public sealed class BudgetGuard
                 // OpenAI: gpt-4o-mini-transcribe ≒ $0.003/分、gpt-4o-transcribe / whisper-1 ≒ $0.006/分
                 double ratePerMin = modelName.Contains("mini", StringComparison.OrdinalIgnoreCase) ? 0.003 : 0.006;
                 return (sec, (sec / 60.0) * ratePerMin);
+            }
+            case SttProviderKind.Gemini:
+            {
+                if (modelName.Contains("transcribe", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 公式 Gemini Transcribe 単価: Input $2.00/1M tok (25 tok/秒 ≒ $0.003/分) + Output $12.00/1M tok (約 175 tok/分 ≒ $0.002/分) → 実効 ~$0.005/分
+                    double inTokens = sec * 25.0;
+                    double outTokens = sec * (175.0 / 60.0);
+                    double costUsd = (inTokens / 1_000_000.0) * 2.00 + (outTokens / 1_000_000.0) * 12.00;
+                    return (sec, costUsd);
+                }
+                else
+                {
+                    double inTokens = sec * 32.0 + 40.0;
+                    double outTokens = sec * 8.0 + 16.0;
+                    double costUsd = EstimateLlmCostUsd(SttProviderKind.Gemini, modelName, (int)Math.Ceiling(inTokens), (int)Math.Ceiling(outTokens));
+                    return (sec, costUsd);
+                }
             }
             case SttProviderKind.GoogleV2:
             {

@@ -23,6 +23,7 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
 {
     private const string GroqChatEndpoint = "https://api.groq.com/openai/v1/chat/completions";
     private const string OpenAiChatEndpoint = "https://api.openai.com/v1/chat/completions";
+    private const string GeminiInteractionsEndpoint = "https://generativelanguage.googleapis.com/v1/interactions";
 
     private const string SystemPrompt =
         "あなたは日本語音声認識テキストの最小限の校正器です。\n" +
@@ -58,6 +59,7 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
     public SttProviderKind PreferredProvider { get; set; } = SttProviderKind.Groq;
     public string GroqModel { get; set; } = "openai/gpt-oss-20b";
     public string OpenAiModel { get; set; } = "gpt-4o-mini";
+    public string GeminiModel { get; set; } = "gemini-3.5-flash-lite";
     public double BudgetCutoffRatio { get; set; } = 0.80;
     public TimeSpan Timeout { get; set; } = TimeSpan.FromMilliseconds(2500);
     public string UserDictionary { get; set; } = string.Empty;
@@ -121,7 +123,22 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
             };
 
             object payload;
-            if (provider == SttProviderKind.OpenAi)
+            if (provider == SttProviderKind.Gemini)
+            {
+                payload = new
+                {
+                    model = modelName,
+                    system_instruction = sysPrompt,
+                    input = original,
+                    store = false,
+                    generation_config = new
+                    {
+                        temperature = 0.0,
+                        max_output_tokens = Math.Clamp(original.Length * 3 + 64, 96, 512)
+                    }
+                };
+            }
+            else if (provider == SttProviderKind.OpenAi)
             {
                 payload = new
                 {
@@ -158,7 +175,10 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+            if (provider == SttProviderKind.Gemini)
+                req.Headers.Add("x-goog-api-key", apiKey.Trim());
+            else
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeoutCts.Token).ConfigureAwait(false);
             string body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
@@ -167,7 +187,9 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
                 return new LlmRefineOutcome(original, false, $"LLM HTTP {(int)resp.StatusCode}");
             }
 
-            var (candidate, promptTokens, completionTokens) = ParseChatCompletion(body, sysPrompt.Length + original.Length);
+            var (candidate, promptTokens, completionTokens) = provider == SttProviderKind.Gemini
+                ? ParseGeminiInteraction(body, sysPrompt.Length + original.Length)
+                : ParseChatCompletion(body, sysPrompt.Length + original.Length);
             _budgetGuard.RecordLlmCall(provider, modelName, promptTokens, completionTokens);
 
             var (accepted, normalizedCandidate, rejectReason) = ValidateCandidate(original, candidate);
@@ -195,11 +217,12 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
 
     private (SttProviderKind Provider, string ApiKey, string Model, string Endpoint)? ResolveProviderAndKey()
     {
-        // 現在のクラウドプロバイダーのキーを優先し、GoogleV2 など非LLMプロバイダー時は Groq → OpenAI の順で探す
+        // 現在のクラウドプロバイダーのキーを優先し、非LLMプロバイダー時は Groq → Gemini → OpenAI の順で探す
         SttProviderKind[] order = PreferredProvider switch
         {
-            SttProviderKind.OpenAi => new[] { SttProviderKind.OpenAi, SttProviderKind.Groq },
-            _ => new[] { SttProviderKind.Groq, SttProviderKind.OpenAi }
+            SttProviderKind.Gemini => new[] { SttProviderKind.Gemini, SttProviderKind.Groq, SttProviderKind.OpenAi },
+            SttProviderKind.OpenAi => new[] { SttProviderKind.OpenAi, SttProviderKind.Groq, SttProviderKind.Gemini },
+            _ => new[] { SttProviderKind.Groq, SttProviderKind.Gemini, SttProviderKind.OpenAi }
         };
 
         foreach (var p in order)
@@ -207,12 +230,38 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
             string? key = _apiKeyProvider(p);
             if (string.IsNullOrWhiteSpace(key)) continue;
 
-            return p == SttProviderKind.OpenAi
-                ? (p, key, string.IsNullOrWhiteSpace(OpenAiModel) ? "gpt-4o-mini" : OpenAiModel.Trim(), OpenAiChatEndpoint)
-                : (p, key, string.IsNullOrWhiteSpace(GroqModel) ? "openai/gpt-oss-20b" : GroqModel.Trim(), GroqChatEndpoint);
+            return p switch
+            {
+                SttProviderKind.Gemini => (p, key, string.IsNullOrWhiteSpace(GeminiModel) ? "gemini-3.5-flash-lite" : GeminiModel.Trim(), GeminiInteractionsEndpoint),
+                SttProviderKind.OpenAi => (p, key, string.IsNullOrWhiteSpace(OpenAiModel) ? "gpt-4o-mini" : OpenAiModel.Trim(), OpenAiChatEndpoint),
+                _ => (p, key, string.IsNullOrWhiteSpace(GroqModel) ? "openai/gpt-oss-20b" : GroqModel.Trim(), GroqChatEndpoint)
+            };
         }
 
         return null;
+    }
+
+    private static (string Text, int PromptTokens, int CompletionTokens) ParseGeminiInteraction(string json, int fallbackInputChars)
+    {
+        string content = Stt.GeminiSttEngine.ExtractInteractionOutputText(json);
+        int promptTokens = Math.Max(60, fallbackInputChars);
+        int completionTokens = Math.Max(16, content.Length);
+
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+        {
+            if (usage.TryGetProperty("total_input_tokens", out var pt) && pt.TryGetInt32(out int ptVal))
+                promptTokens = ptVal;
+            int outTotal = 0;
+            if (usage.TryGetProperty("total_output_tokens", out var ct) && ct.TryGetInt32(out int ctVal))
+                outTotal += ctVal;
+            if (usage.TryGetProperty("total_thought_tokens", out var tt) && tt.TryGetInt32(out int ttVal))
+                outTotal += ttVal;
+            if (outTotal > 0)
+                completionTokens = outTotal;
+        }
+
+        return (content, promptTokens, completionTokens);
     }
 
     private static (string Text, int PromptTokens, int CompletionTokens) ParseChatCompletion(string json, int fallbackInputChars)

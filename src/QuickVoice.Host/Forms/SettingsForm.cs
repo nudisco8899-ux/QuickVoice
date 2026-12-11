@@ -19,11 +19,14 @@ public sealed class SettingsForm : Form
     private readonly ComboBox _cmbProvider = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly TextBox _txtGroqModel = new() { Width = 240 };
     private readonly TextBox _txtOpenAiModel = new() { Width = 240 };
+    private readonly TextBox _txtGeminiModel = new() { Width = 240 };
+    private readonly ComboBox _cmbGeminiMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
     private readonly TextBox _txtGoogleProject = new() { Width = 240 };
     private readonly TextBox _txtGoogleModel = new() { Width = 240 };
 
     private readonly TextBox _txtGroqKey = new() { Width = 280, UseSystemPasswordChar = true };
     private readonly TextBox _txtOpenAiKey = new() { Width = 280, UseSystemPasswordChar = true };
+    private readonly TextBox _txtGeminiKey = new() { Width = 280, UseSystemPasswordChar = true };
     private readonly TextBox _txtGoogleToken = new() { Width = 280, UseSystemPasswordChar = true };
 
     private readonly NumericUpDown _numTimeoutMs = new() { Minimum = 1000, Maximum = 15000, Increment = 500, Width = 100 };
@@ -36,6 +39,7 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _numFadeDurationMs = new() { Minimum = 0, Maximum = 400, Increment = 20, Width = 90 };
     private readonly CheckBox _chkLlmRefine = new() { Text = "LLM整文を有効にする（文脈誤変換・句読点の軽量補正／予算80%で自動停止）", AutoSize = true };
     private readonly TextBox _txtGroqLlmModel = new() { Width = 240 };
+    private readonly TextBox _txtGeminiLlmModel = new() { Width = 240 };
     private readonly CheckBox _chkPostProcess = new() { Text = "ローカルのルールベース整形を有効にする", AutoSize = true };
     private readonly CheckBox _chkRemoveFillers = new() { Text = "フィラー（「えー」「あのー」等）を除去する", AutoSize = true };
     private readonly CheckBox _chkStartSound = new() { Text = "録音開始時にソフトな開始音を鳴らす（既定OFF）", AutoSize = true };
@@ -87,10 +91,13 @@ public sealed class SettingsForm : Form
         t1.Controls.Add(_chkLocalOnly, 0, r); t1.SetColumnSpan(_chkLocalOnly, 2); r++;
         t1.Controls.Add(_chkCloudConsent, 0, r); t1.SetColumnSpan(_chkCloudConsent, 2); r++;
 
-        _cmbProvider.Items.AddRange(new object[] { SttProviderKind.Groq, SttProviderKind.OpenAi, SttProviderKind.GoogleV2 });
+        _cmbProvider.Items.AddRange(new object[] { SttProviderKind.Groq, SttProviderKind.OpenAi, SttProviderKind.Gemini, SttProviderKind.GoogleV2 });
         AddRow(t1, ref r, "クラウドプロバイダー", _cmbProvider);
         AddRow(t1, ref r, "Groq モデル", _txtGroqModel);
         AddRow(t1, ref r, "OpenAI モデル", _txtOpenAiModel);
+        AddRow(t1, ref r, "Gemini モデル", _txtGeminiModel);
+        _cmbGeminiMode.Items.AddRange(new object[] { "smart", "verbatim" });
+        AddRow(t1, ref r, "Gemini モード", _cmbGeminiMode);
         AddRow(t1, ref r, "Google プロジェクト ID", _txtGoogleProject);
         AddRow(t1, ref r, "Google モデル", _txtGoogleModel);
         AddRow(t1, ref r, "クラウド タイムアウト (ms)", _numTimeoutMs);
@@ -123,6 +130,11 @@ public sealed class SettingsForm : Form
 
         AddKeyRow(t2, ref r2, "Groq API キー", _txtGroqKey, _secretStore.HasSecret("groq_api_key"), "groq_api_key");
         AddKeyRow(t2, ref r2, "OpenAI API キー", _txtOpenAiKey, _secretStore.HasSecret("openai_api_key"), "openai_api_key");
+        bool hasGeminiEnv = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GEMINI_API_KEY"))
+                         || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GEMINI_API_KEY", EnvironmentVariableTarget.User));
+        AddKeyRow(t2, ref r2, "Gemini API キー", _txtGeminiKey, _secretStore.HasSecret("gemini_api_key"), "gemini_api_key");
+        if (!_secretStore.HasSecret("gemini_api_key") && hasGeminiEnv)
+            _txtGeminiKey.PlaceholderText = "（環境変数 GEMINI_API_KEY で設定済み）";
         AddKeyRow(t2, ref r2, "Google Access Token", _txtGoogleToken, _secretStore.HasSecret("google_access_token"), "google_access_token");
         tabKeys.Controls.Add(t2);
 
@@ -146,6 +158,7 @@ public sealed class SettingsForm : Form
         AddRow(t3, ref r3, "フェード時間 (ms / 0で無効)", _numFadeDurationMs);
         t3.Controls.Add(_chkLlmRefine, 0, r3); t3.SetColumnSpan(_chkLlmRefine, 2); r3++;
         AddRow(t3, ref r3, "LLM整文モデル (Groq)", _txtGroqLlmModel);
+        AddRow(t3, ref r3, "LLM整文モデル (Gemini)", _txtGeminiLlmModel);
         t3.Controls.Add(_chkPostProcess, 0, r3); t3.SetColumnSpan(_chkPostProcess, 2); r3++;
         t3.Controls.Add(_chkRemoveFillers, 0, r3); t3.SetColumnSpan(_chkRemoveFillers, 2); r3++;
         t3.Controls.Add(_chkStartSound, 0, r3); t3.SetColumnSpan(_chkStartSound, 2); r3++;
@@ -224,6 +237,10 @@ public sealed class SettingsForm : Form
         _cmbProvider.SelectedItem = _settings.CloudProvider is SttProviderKind.LocalWhisper ? SttProviderKind.Groq : _settings.CloudProvider;
         _txtGroqModel.Text = _settings.GroqModel;
         _txtOpenAiModel.Text = _settings.OpenAiModel;
+        _txtGeminiModel.Text = _settings.GeminiModel;
+        _cmbGeminiMode.SelectedItem = string.Equals(_settings.GeminiTranscriptionMode, "verbatim", StringComparison.OrdinalIgnoreCase)
+            ? "verbatim"
+            : "smart";
         _txtGoogleProject.Text = _settings.GoogleProjectId;
         _txtGoogleModel.Text = _settings.GoogleModel;
 
@@ -237,6 +254,7 @@ public sealed class SettingsForm : Form
         _numFadeDurationMs.Value = Math.Clamp(_settings.OverlayFadeDurationMs, 0, 400);
         _chkLlmRefine.Checked = _settings.EnableLlmRefine;
         _txtGroqLlmModel.Text = _settings.GroqLlmModel;
+        _txtGeminiLlmModel.Text = _settings.GeminiLlmModel;
         _chkPostProcess.Checked = _settings.EnableLocalPostProcess;
         _chkRemoveFillers.Checked = _settings.RemoveFillers;
         _chkStartSound.Checked = _settings.PlayStartSound;
@@ -276,6 +294,8 @@ public sealed class SettingsForm : Form
 
         _settings.GroqModel = string.IsNullOrWhiteSpace(_txtGroqModel.Text) ? "whisper-large-v3-turbo" : _txtGroqModel.Text.Trim();
         _settings.OpenAiModel = string.IsNullOrWhiteSpace(_txtOpenAiModel.Text) ? "gpt-4o-mini-transcribe" : _txtOpenAiModel.Text.Trim();
+        _settings.GeminiModel = string.IsNullOrWhiteSpace(_txtGeminiModel.Text) ? "gemini-transcribe-1" : _txtGeminiModel.Text.Trim();
+        _settings.GeminiTranscriptionMode = _cmbGeminiMode.SelectedItem?.ToString() ?? "smart";
         _settings.GoogleProjectId = _txtGoogleProject.Text.Trim();
         _settings.GoogleModel = string.IsNullOrWhiteSpace(_txtGoogleModel.Text) ? "short" : _txtGoogleModel.Text.Trim();
 
@@ -289,6 +309,7 @@ public sealed class SettingsForm : Form
         _settings.OverlayFadeDurationMs = (int)_numFadeDurationMs.Value;
         _settings.EnableLlmRefine = _chkLlmRefine.Checked;
         _settings.GroqLlmModel = string.IsNullOrWhiteSpace(_txtGroqLlmModel.Text) ? "openai/gpt-oss-20b" : _txtGroqLlmModel.Text.Trim();
+        _settings.GeminiLlmModel = string.IsNullOrWhiteSpace(_txtGeminiLlmModel.Text) ? "gemini-3.5-flash-lite" : _txtGeminiLlmModel.Text.Trim();
         _settings.EnableLocalPostProcess = _chkPostProcess.Checked;
         _settings.RemoveFillers = _chkRemoveFillers.Checked;
         _settings.PlayStartSound = _chkStartSound.Checked;
@@ -303,6 +324,8 @@ public sealed class SettingsForm : Form
             _secretStore.SetSecret("groq_api_key", _txtGroqKey.Text);
         if (!string.IsNullOrWhiteSpace(_txtOpenAiKey.Text))
             _secretStore.SetSecret("openai_api_key", _txtOpenAiKey.Text);
+        if (!string.IsNullOrWhiteSpace(_txtGeminiKey.Text))
+            _secretStore.SetSecret("gemini_api_key", _txtGeminiKey.Text);
         if (!string.IsNullOrWhiteSpace(_txtGoogleToken.Text))
             _secretStore.SetSecret("google_access_token", _txtGoogleToken.Text);
 

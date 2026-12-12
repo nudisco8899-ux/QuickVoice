@@ -11,9 +11,10 @@ namespace QuickVoice.Core.Stt;
 /// - 送信前に Ogg/Opus 圧縮。
 /// - タイムアウト厳守（初期値 3 秒）、リトライなし（失敗時は上位で即ローカルフォールバック）。
 /// </summary>
-public sealed class GroqSttEngine : ISttEngine
+public sealed class GroqSttEngine : IDiagnosticSttEngine
 {
     private const string Endpoint = "https://api.groq.com/openai/v1/audio/transcriptions";
+    private const string EndpointHostPath = "api.groq.com/openai/v1/audio/transcriptions";
     private readonly HttpClient _http;
     private readonly Func<string?> _apiKeyProvider;
 
@@ -22,6 +23,7 @@ public sealed class GroqSttEngine : ISttEngine
     public bool IsCloud => true;
     public string ModelName { get; set; } = "whisper-large-v3-turbo";
     public TimeSpan Timeout { get; set; } = TimeSpan.FromMilliseconds(3000);
+    public SttCallDiagnostic? LastDiagnostic { get; private set; }
 
     public GroqSttEngine(Func<string?> apiKeyProvider, HttpClient? httpClient = null)
     {
@@ -31,48 +33,74 @@ public sealed class GroqSttEngine : ISttEngine
 
     public async Task<SttResult> TranscribeAsync(SttRequest request, CancellationToken ct)
     {
+        LastDiagnostic = null;
         string? apiKey = _apiKeyProvider();
         if (string.IsNullOrWhiteSpace(apiKey))
-            throw new InvalidOperationException("Groq API キーが未設定です。");
-
-        var sw = Stopwatch.StartNew();
-        byte[] opusBytes = OggOpusEncoder.EncodePcm16Mono16k(request.Pcm16Mono16k);
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(Timeout);
-
-        using var form = new MultipartFormDataContent();
-        var fileContent = new ByteArrayContent(opusBytes);
-        fileContent.Headers.ContentType = new MediaTypeHeaderValue("audio/ogg");
-        form.Add(fileContent, "file", "audio.ogg");
-        form.Add(new StringContent(ModelName), "model");
-        form.Add(new StringContent(string.IsNullOrWhiteSpace(request.Language) ? "ja" : request.Language), "language");
-        form.Add(new StringContent("0"), "temperature");
-        form.Add(new StringContent("verbose_json"), "response_format");
-
-        if (!string.IsNullOrWhiteSpace(request.PromptHint))
         {
-            form.Add(new StringContent(request.PromptHint), "prompt");
+            LastDiagnostic = new SttCallDiagnostic(EndpointHostPath, "pre_send", null, nameof(InvalidOperationException), 0, null, null);
+            throw new InvalidOperationException("Groq API キーが未設定です。");
         }
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = form };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+        var sw = Stopwatch.StartNew();
+        string stage = "pre_send";
+        int? httpStatus = null;
+        long? headersMs = null;
+        long? bodyMs = null;
 
         try
         {
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeoutCts.Token).ConfigureAwait(false);
+            byte[] opusBytes = OggOpusEncoder.EncodePcm16Mono16k(request.Pcm16Mono16k);
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(Timeout);
+
+            using var form = new MultipartFormDataContent();
+            var fileContent = new ByteArrayContent(opusBytes);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("audio/ogg");
+            form.Add(fileContent, "file", "audio.ogg");
+            form.Add(new StringContent(ModelName), "model");
+            form.Add(new StringContent(string.IsNullOrWhiteSpace(request.Language) ? "ja" : request.Language), "language");
+            form.Add(new StringContent("0"), "temperature");
+            form.Add(new StringContent("verbose_json"), "response_format");
+
+            if (!string.IsNullOrWhiteSpace(request.PromptHint))
+            {
+                form.Add(new StringContent(request.PromptHint), "prompt");
+            }
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = form };
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+
+            stage = "sending";
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            headersMs = sw.ElapsedMilliseconds;
+            httpStatus = (int)resp.StatusCode;
+
+            stage = "reading_body";
             string body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            bodyMs = sw.ElapsedMilliseconds;
+
             if (!resp.IsSuccessStatusCode)
             {
+                LastDiagnostic = new SttCallDiagnostic(EndpointHostPath, stage, httpStatus, nameof(HttpRequestException), sw.ElapsedMilliseconds, headersMs, bodyMs);
                 throw new HttpRequestException($"Groq API HTTP {(int)resp.StatusCode}: {TruncateError(body)}");
             }
 
+            stage = "parsing";
             sw.Stop();
-            return ParseResponse(body, sw.Elapsed.TotalMilliseconds, request.DurationSeconds);
+            var result = ParseResponse(body, sw.Elapsed.TotalMilliseconds, request.DurationSeconds);
+            LastDiagnostic = new SttCallDiagnostic(EndpointHostPath, "none", httpStatus, null, sw.ElapsedMilliseconds, headersMs, bodyMs);
+            return result;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            LastDiagnostic = new SttCallDiagnostic(EndpointHostPath, stage, httpStatus, nameof(TimeoutException), sw.ElapsedMilliseconds, headersMs, bodyMs);
             throw new TimeoutException($"Groq API がタイムアウトしました ({Timeout.TotalMilliseconds:F0}ms)。");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LastDiagnostic ??= new SttCallDiagnostic(EndpointHostPath, stage, httpStatus, ex.GetType().Name, sw.ElapsedMilliseconds, headersMs, bodyMs);
+            throw;
         }
     }
 

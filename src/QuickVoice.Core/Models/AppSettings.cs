@@ -102,6 +102,10 @@ public static class AppPaths
     public static string SecretsFilePath => Path.Combine(AppDataDirectory, "secrets.dpapi.json");
     public static string UsageFilePath => Path.Combine(AppDataDirectory, "usage.json");
     public static string WebView2UserDataDirectory => Path.Combine(AppDataDirectory, "WebView2Data");
+    public static string DiagnosticLogFilePath => Path.Combine(AppDataDirectory, "diagnostic.log");
+
+    /// <summary>直近の LoadSettings の読込結果（"loaded" / "missing" / "error"）。</summary>
+    public static string LastSettingsLoadStatus { get; private set; } = "unloaded";
 
     public static AppSettings LoadSettings()
     {
@@ -111,16 +115,28 @@ public static class AppPaths
             if (File.Exists(SettingsFilePath))
             {
                 string json = File.ReadAllText(SettingsFilePath);
-                settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                var deserialized = JsonSerializer.Deserialize<AppSettings>(json);
+                if (deserialized != null)
+                {
+                    settings = deserialized;
+                    LastSettingsLoadStatus = "loaded";
+                }
+                else
+                {
+                    settings = new AppSettings();
+                    LastSettingsLoadStatus = "error";
+                }
             }
             else
             {
                 settings = new AppSettings();
+                LastSettingsLoadStatus = "missing";
             }
         }
         catch
         {
             settings = new AppSettings();
+            LastSettingsLoadStatus = "error";
         }
 
         ResolveDefaultRuntimePaths(settings);

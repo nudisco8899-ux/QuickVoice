@@ -1092,4 +1092,162 @@ public sealed class CoreRequirementsTests
             }
         }
     }
+
+    [Fact]
+    public async Task GeminiDiagnosticLogging_CapturesShapeTimingAndMasksKeyWithoutLeakingTranscript()
+    {
+        // API キーマスク確認（末尾4文字のみ・全文は出さない）
+        Assert.Equal("none", DiagnosticLineFormatter.MaskApiKey(null));
+        Assert.Equal("present(***)", DiagnosticLineFormatter.MaskApiKey("abcd"));
+        Assert.Equal("present(***7890)", DiagnosticLineFormatter.MaskApiKey("AIzaSySecretKey1234567890"));
+
+        // 設定1行ログ
+        var cfg = new AppSettings
+        {
+            CloudProvider = SttProviderKind.Gemini,
+            GeminiModel = "gemini-transcribe-1",
+            GeminiTranscriptionMode = "smart",
+            CloudTimeoutMs = 3000,
+            LocalOnlyMode = false,
+            CloudConsentGranted = true
+        };
+        string settingsLine = DiagnosticLineFormatter.FormatSettingsLine("startup", cfg, "loaded");
+        Assert.Contains("provider=Gemini", settingsLine);
+        Assert.Contains("model=gemini-transcribe-1", settingsLine);
+        Assert.Contains("mode=smart", settingsLine);
+        Assert.Contains("timeoutMs=3000", settingsLine);
+
+        // Gemini Interactions レスポンス形状（in_progress / 空応答 / フォールバック分類）
+        const string secretTranscript = "秘密の発話テキスト本文";
+        const string fullApiKey = "AIzaSyVerySecretFullKey9988";
+
+        string tmp = Path.Combine(Path.GetTempPath(), $"qv_diag_{Guid.NewGuid():N}.json");
+        try
+        {
+            var budget = new BudgetGuard(tmp) { MonthlyBudgetJpy = 500 };
+            var guard = new TranscriptGuard();
+            var pcm = MakeSpeechLikePcm(1.2);
+            var vad = new SimpleVad().AnalyzeAndTrim(pcm);
+
+            // 1. 成功ケース: 本文がログに含まれず、トップレベル形状とタイミングが記録される
+            var okHandler = new StubHttpMessageHandler((_, _) =>
+            {
+                string json = $$"""
+                {
+                  "id": "int_1",
+                  "status": "completed",
+                  "steps": [
+                    { "type": "thought", "summary": "ok" },
+                    { "type": "model_output", "content": [ { "type": "text", "text": "{{secretTranscript}}" } ] }
+                  ]
+                }
+                """;
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+                });
+            });
+            using var okHttp = new HttpClient(okHandler);
+            var okGemini = new GeminiSttEngine(() => fullApiKey, okHttp)
+            {
+                ModelName = "gemini-transcribe-1",
+                TranscriptionMode = "smart",
+                Timeout = TimeSpan.FromSeconds(3)
+            };
+            var local = new FakeSttEngine(SttProviderKind.LocalWhisper, (req, _) =>
+                Task.FromResult(new SttResult("ローカル", SttProviderKind.LocalWhisper, "small", 100, req.DurationSeconds, 0.01, -0.1)));
+
+            SttOrchestratorDiagnostic? capturedOk = null;
+            var orchOk = new HybridSttOrchestrator(() => okGemini, local, budget, guard);
+            await orchOk.TranscribeWithFallbackAsync(
+                new SttRequest(Guid.NewGuid(), vad.TrimmedPcm16, vad.TrimmedDurationSeconds, "ja", ""),
+                vad, false, true, "gemini-transcribe-1", null, CancellationToken.None,
+                d => capturedOk = d);
+
+            Assert.NotNull(capturedOk);
+            string okLine = DiagnosticLineFormatter.FormatConversionLine(cfg, fullApiKey, "dpapi", "loaded", capturedOk!);
+            Assert.Contains("reason=ok", okLine);
+            Assert.Contains("fallback=none", okLine);
+            Assert.Contains("key=present(***9988)", okLine);
+            Assert.Contains("endpoint=generativelanguage.googleapis.com/v1beta/interactions", okLine);
+            Assert.Contains("respStatus=completed", okLine);
+            Assert.Contains("stepsCount=2", okLine);
+            Assert.Contains("stepTypes=thought,model_output", okLine);
+            Assert.DoesNotContain(fullApiKey, okLine);
+            Assert.DoesNotContain(secretTranscript, okLine);
+
+            // 2. in_progress 空応答 → empty_result としてローカルフォールバック記録
+            var inProgHandler = new StubHttpMessageHandler((_, _) =>
+            {
+                const string json = """{ "id": "int_2", "status": "in_progress", "steps": [] }""";
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+                });
+            });
+            using var inProgHttp = new HttpClient(inProgHandler);
+            var inProgGemini = new GeminiSttEngine(() => fullApiKey, inProgHttp) { ModelName = "gemini-transcribe-1" };
+            SttOrchestratorDiagnostic? capturedEmpty = null;
+            var orchEmpty = new HybridSttOrchestrator(() => inProgGemini, local, budget, guard);
+            await orchEmpty.TranscribeWithFallbackAsync(
+                new SttRequest(Guid.NewGuid(), vad.TrimmedPcm16, vad.TrimmedDurationSeconds, "ja", ""),
+                vad, false, true, "gemini-transcribe-1", null, CancellationToken.None,
+                d => capturedEmpty = d);
+
+            Assert.NotNull(capturedEmpty);
+            string emptyLine = DiagnosticLineFormatter.FormatConversionLine(cfg, fullApiKey, "dpapi", "loaded", capturedEmpty!);
+            Assert.Contains("reason=empty_result", emptyLine);
+            Assert.Contains("fallback=empty_result", emptyLine);
+            Assert.Contains("respStatus=in_progress", emptyLine);
+            Assert.Contains("stepsCount=0", emptyLine);
+
+            // 3. タイムアウト → timeout + stage=sending
+            var slowHandler = new StubHttpMessageHandler(async (_, ct) =>
+            {
+                await Task.Delay(5000, ct);
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            });
+            using var slowHttp = new HttpClient(slowHandler);
+            var slowGemini = new GeminiSttEngine(() => fullApiKey, slowHttp)
+            {
+                ModelName = "gemini-transcribe-1",
+                Timeout = TimeSpan.FromMilliseconds(60)
+            };
+            SttOrchestratorDiagnostic? capturedTimeout = null;
+            var orchTimeout = new HybridSttOrchestrator(() => slowGemini, local, budget, guard);
+            await orchTimeout.TranscribeWithFallbackAsync(
+                new SttRequest(Guid.NewGuid(), vad.TrimmedPcm16, vad.TrimmedDurationSeconds, "ja", ""),
+                vad, false, true, "gemini-transcribe-1", null, CancellationToken.None,
+                d => capturedTimeout = d);
+
+            Assert.NotNull(capturedTimeout);
+            string timeoutLine = DiagnosticLineFormatter.FormatConversionLine(cfg, fullApiKey, "dpapi", "loaded", capturedTimeout!);
+            Assert.Contains("reason=timeout", timeoutLine);
+            Assert.Contains("fallback=timeout", timeoutLine);
+            Assert.Contains("stage=sending", timeoutLine);
+            Assert.Contains("ex=TimeoutException", timeoutLine);
+
+            // 4. HTTP 400 → http_error + http=400
+            var errHandler = new StubHttpMessageHandler((_, _) =>
+                Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"error":{"code":400}}""", System.Text.Encoding.UTF8, "application/json")
+                }));
+            using var errHttp = new HttpClient(errHandler);
+            var errGemini = new GeminiSttEngine(() => fullApiKey, errHttp) { ModelName = "gemini-transcribe-1" };
+            SttOrchestratorDiagnostic? capturedHttpErr = null;
+            var orchErr = new HybridSttOrchestrator(() => errGemini, local, budget, guard);
+            await orchErr.TranscribeWithFallbackAsync(
+                new SttRequest(Guid.NewGuid(), vad.TrimmedPcm16, vad.TrimmedDurationSeconds, "ja", ""),
+                vad, false, true, "gemini-transcribe-1", null, CancellationToken.None,
+                d => capturedHttpErr = d);
+
+            Assert.NotNull(capturedHttpErr);
+            string errLine = DiagnosticLineFormatter.FormatConversionLine(cfg, fullApiKey, "dpapi", "loaded", capturedHttpErr!);
+            Assert.Contains("reason=http_error", errLine);
+            Assert.Contains("fallback=http_error", errLine);
+            Assert.Contains("http=400", errLine);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
 }

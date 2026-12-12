@@ -351,6 +351,7 @@ public sealed class SettingsForm : Form
         try
         {
             AppPaths.SaveSettings(candidate);
+            DiagnosticLogger.LogSettings("settings_save", candidate);
             foreach (string deletedKey in _pendingDeletedKeys)
             {
                 if (!validatedKeys.Any(v => string.Equals(v.SecretKey, deletedKey, StringComparison.Ordinal)))

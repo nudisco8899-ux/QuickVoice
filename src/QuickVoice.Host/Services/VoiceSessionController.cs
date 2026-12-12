@@ -192,6 +192,7 @@ public sealed class VoiceSessionController : IDisposable
         }
         updated.LocalOnlyMode = !updated.LocalOnlyMode;
         AppPaths.SaveSettings(updated);
+        DiagnosticLogger.LogSettings("settings_save", updated);
         string msg = updated.LocalOnlyMode ? "ローカル専用モードに切替ました" : "ハイブリッド（クラウド優先）に切替ました";
         ApplySettings(updated, msg);
     }
@@ -367,7 +368,12 @@ public sealed class VoiceSessionController : IDisposable
                         : initialShortRoute;
                     EmitState(status, isError: false, shortRouteOverride: shortOverride);
                 },
-                ct).ConfigureAwait(false);
+                ct,
+                diag =>
+                {
+                    var (apiKey, keySrc) = ResolveConfiguredCloudKeyForDiagnostic(cfg.CloudProvider);
+                    DiagnosticLogger.LogConversion(cfg, apiKey, keySrc, AppPaths.LastSettingsLoadStatus, diag);
+                }).ConfigureAwait(false);
 
             ClearBuffer(vad.TrimmedPcm16);
 
@@ -945,6 +951,40 @@ public sealed class VoiceSessionController : IDisposable
         ValidHeaderKey(_secretStore.GetSecret("gemini_api_key"))
         ?? ValidHeaderKey(Environment.GetEnvironmentVariable("GEMINI_API_KEY"))
         ?? ValidHeaderKey(Environment.GetEnvironmentVariable("GEMINI_API_KEY", EnvironmentVariableTarget.User));
+
+    private (string? ApiKey, string Source) ResolveConfiguredCloudKeyForDiagnostic(SttProviderKind provider)
+    {
+        switch (provider)
+        {
+            case SttProviderKind.Gemini:
+                string? rawDpapi = _secretStore.GetSecret("gemini_api_key");
+                string? validDpapi = ValidHeaderKey(rawDpapi);
+                if (validDpapi != null) return (validDpapi, "dpapi");
+                if (!string.IsNullOrWhiteSpace(rawDpapi)) return (null, "dpapi_invalid");
+
+                string? envProc = ValidHeaderKey(Environment.GetEnvironmentVariable("GEMINI_API_KEY"));
+                if (envProc != null) return (envProc, "env_process");
+
+                string? envUser = ValidHeaderKey(Environment.GetEnvironmentVariable("GEMINI_API_KEY", EnvironmentVariableTarget.User));
+                if (envUser != null) return (envUser, "env_user");
+                return (null, "none");
+
+            case SttProviderKind.Groq:
+                string? groq = _secretStore.GetSecret("groq_api_key");
+                return (!string.IsNullOrWhiteSpace(groq) ? groq : null, !string.IsNullOrWhiteSpace(groq) ? "dpapi" : "none");
+
+            case SttProviderKind.OpenAi:
+                string? openai = _secretStore.GetSecret("openai_api_key");
+                return (!string.IsNullOrWhiteSpace(openai) ? openai : null, !string.IsNullOrWhiteSpace(openai) ? "dpapi" : "none");
+
+            case SttProviderKind.GoogleV2:
+                string? gtok = _secretStore.GetSecret("google_access_token");
+                return (!string.IsNullOrWhiteSpace(gtok) ? gtok : null, !string.IsNullOrWhiteSpace(gtok) ? "dpapi" : "none");
+
+            default:
+                return (null, "none");
+        }
+    }
 
     private string? GetLlmApiKey(SttProviderKind provider) => provider switch
     {

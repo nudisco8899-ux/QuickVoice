@@ -30,6 +30,7 @@ internal static class Program
         ApplicationConfiguration.Initialize();
 
         AppSettings settings = AppPaths.LoadSettings();
+        DiagnosticLogger.LogSettings("startup", settings, AppPaths.LastSettingsLoadStatus);
         var secretStore = new SecretStore(AppPaths.SecretsFilePath);
         var budgetGuard = new BudgetGuard(AppPaths.UsageFilePath)
         {

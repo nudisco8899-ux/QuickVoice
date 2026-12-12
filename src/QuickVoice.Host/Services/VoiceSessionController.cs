@@ -587,10 +587,21 @@ public sealed class VoiceSessionController : IDisposable
         });
     }
 
+    private static string? ValidHeaderKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string trimmed = raw.Trim();
+        foreach (char c in trimmed)
+        {
+            if (c < 33 || c > 126) return null;
+        }
+        return trimmed;
+    }
+
     private string? GetGeminiApiKey() =>
-        _secretStore.GetSecret("gemini_api_key")
-        ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY")
-        ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY", EnvironmentVariableTarget.User);
+        ValidHeaderKey(_secretStore.GetSecret("gemini_api_key"))
+        ?? ValidHeaderKey(Environment.GetEnvironmentVariable("GEMINI_API_KEY"))
+        ?? ValidHeaderKey(Environment.GetEnvironmentVariable("GEMINI_API_KEY", EnvironmentVariableTarget.User));
 
     private string? GetLlmApiKey(SttProviderKind provider) => provider switch
     {

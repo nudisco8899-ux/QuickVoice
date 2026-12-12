@@ -319,18 +319,37 @@ public sealed class SettingsForm : Form
         if (_cmbHotkeyKey.SelectedItem is Keys k)
             _settings.HotkeyVirtualKey = (uint)k;
 
-        // API キーは入力があったものだけ DPAPI 更新
-        if (!string.IsNullOrWhiteSpace(_txtGroqKey.Text))
-            _secretStore.SetSecret("groq_api_key", _txtGroqKey.Text);
-        if (!string.IsNullOrWhiteSpace(_txtOpenAiKey.Text))
-            _secretStore.SetSecret("openai_api_key", _txtOpenAiKey.Text);
-        if (!string.IsNullOrWhiteSpace(_txtGeminiKey.Text))
-            _secretStore.SetSecret("gemini_api_key", _txtGeminiKey.Text);
-        if (!string.IsNullOrWhiteSpace(_txtGoogleToken.Text))
-            _secretStore.SetSecret("google_access_token", _txtGoogleToken.Text);
+        // API キーは入力があったものだけ形式検証してから DPAPI 更新（伏せ字による別文章の誤貼り付け防止）
+        if (!TryValidateAndSaveKey("Groq API キー", "groq_api_key", _txtGroqKey.Text)) return;
+        if (!TryValidateAndSaveKey("OpenAI API キー", "openai_api_key", _txtOpenAiKey.Text)) return;
+        if (!TryValidateAndSaveKey("Gemini API キー", "gemini_api_key", _txtGeminiKey.Text)) return;
+        if (!TryValidateAndSaveKey("Google Access Token", "google_access_token", _txtGoogleToken.Text)) return;
 
         AppPaths.SaveSettings(_settings);
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    private bool TryValidateAndSaveKey(string label, string secretKeyName, string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        string trimmed = raw.Trim();
+        foreach (char c in trimmed)
+        {
+            if (c < 33 || c > 126)
+            {
+                MessageBox.Show(
+                    $"{label} に改行・空白・全角文字が含まれています。\nAPI キー以外の文章を誤って貼り付けていないか確認してください。",
+                    "QuickVoice 設定",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+
+        _secretStore.SetSecret(secretKeyName, trimmed);
+        return true;
     }
 }

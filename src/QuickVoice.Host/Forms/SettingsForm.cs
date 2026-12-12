@@ -13,6 +13,9 @@ public sealed class SettingsForm : Form
     private readonly AppSettings _settings;
     private readonly SecretStore _secretStore;
     private readonly BudgetGuard _budgetGuard;
+    private readonly HashSet<string> _pendingDeletedKeys = new(StringComparer.Ordinal);
+
+    public AppSettings UpdatedSettings => _settings;
 
     private readonly CheckBox _chkLocalOnly = new() { Text = "ローカル専用モード（外部送信を一切行わない）", AutoSize = true };
     private readonly CheckBox _chkCloudConsent = new() { Text = "外部クラウド API への音声送信に同意する", AutoSize = true };
@@ -50,10 +53,11 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkModShift = new() { Text = "Shift", AutoSize = true };
     private readonly CheckBox _chkModWin = new() { Text = "Win", AutoSize = true };
     private readonly ComboBox _cmbHotkeyKey = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+    private readonly CheckBox _chkDoubleTapTranslation = new() { Text = "ショートカット2回押しで翻訳モード（日本語→英語・確認表示つき）", AutoSize = true };
 
     public SettingsForm(AppSettings settings, SecretStore secretStore, BudgetGuard budgetGuard)
     {
-        _settings = settings;
+        _settings = settings.Clone();
         _secretStore = secretStore;
         _budgetGuard = budgetGuard;
 
@@ -109,7 +113,7 @@ public sealed class SettingsForm : Form
         {
             AutoSize = true,
             ForeColor = Color.DarkSlateBlue,
-            Text = $"当月 ({usage.YearMonth}) 実績: クラウドSTT {usage.CloudRequestCount}回 / {usage.CloudAudioSeconds:F1}秒 | LLM整文 {usage.LlmRequestCount}回 | 推定合計 ¥{usage.EstimatedCostJpy:F2}\n" +
+            Text = $"当月 ({usage.YearMonth}) 実績: クラウドSTT {usage.CloudRequestCount}回 / {usage.CloudAudioSeconds:F1}秒 | LLM整文 {usage.LlmRequestCount}回 | 翻訳 {usage.TranslationRequestCount}回 | 推定合計 ¥{usage.EstimatedCostJpy:F2}\n" +
                    $"ローカル: {usage.LocalRequestCount}回（うち自動フォールバック {usage.LocalFallbackCount}回）\n" +
                    "※ 安全のため、各プロバイダーのダッシュボード側でも月額ハードリミット（上限設定）を設定してください。"
         };
@@ -152,6 +156,7 @@ public sealed class SettingsForm : Form
         });
         hkPanel.Controls.AddRange(new Control[] { _chkModCtrl, _chkModAlt, _chkModShift, _chkModWin, _cmbHotkeyKey });
         AddRow(t3, ref r3, "グローバルホットキー", hkPanel);
+        t3.Controls.Add(_chkDoubleTapTranslation, 0, r3); t3.SetColumnSpan(_chkDoubleTapTranslation, 2); r3++;
 
         t3.Controls.Add(_chkAutoPaste, 0, r3); t3.SetColumnSpan(_chkAutoPaste, 2); r3++;
         AddRow(t3, ref r3, "オーバーレイ不透明度 (%)", _numOpacityPercent);
@@ -220,9 +225,9 @@ public sealed class SettingsForm : Form
         var btnClear = new Button { Text = "削除", Width = 54, Enabled = hasExisting };
         btnClear.Click += (_, _) =>
         {
-            _secretStore.SetSecret(secretKeyName, null);
+            _pendingDeletedKeys.Add(secretKeyName);
             box.Text = "";
-            box.PlaceholderText = "未設定（削除済み）";
+            box.PlaceholderText = "未設定（保存時に削除）";
             btnClear.Enabled = false;
         };
         panel.Controls.Add(box);
@@ -270,6 +275,8 @@ public sealed class SettingsForm : Form
             _cmbHotkeyKey.SelectedItem = key;
         else
             _cmbHotkeyKey.SelectedIndex = 0;
+
+        _chkDoubleTapTranslation.Checked = _settings.EnableDoubleTapTranslation;
     }
 
     private void SaveAndClose()
@@ -287,56 +294,102 @@ public sealed class SettingsForm : Form
             return;
         }
 
-        _settings.LocalOnlyMode = _chkLocalOnly.Checked;
-        _settings.CloudConsentGranted = _chkCloudConsent.Checked;
+        // 1. 全 API キーの形式検証を保存前にまとめて実施する
+        var keyEntries = new (string Label, string SecretKey, string RawValue)[]
+        {
+            ("Groq API キー", "groq_api_key", _txtGroqKey.Text),
+            ("OpenAI API キー", "openai_api_key", _txtOpenAiKey.Text),
+            ("Gemini API キー", "gemini_api_key", _txtGeminiKey.Text),
+            ("Google Access Token", "google_access_token", _txtGoogleToken.Text)
+        };
+
+        var validatedKeys = new List<(string SecretKey, string TrimmedValue)>();
+        foreach (var (label, secretKey, rawValue) in keyEntries)
+        {
+            if (!TryValidateKey(label, rawValue, out string? trimmed))
+                return;
+            if (trimmed != null)
+                validatedKeys.Add((secretKey, trimmed));
+        }
+
+        // 2. クローン設定へ反映
+        var candidate = _settings.Clone();
+        candidate.LocalOnlyMode = _chkLocalOnly.Checked;
+        candidate.CloudConsentGranted = _chkCloudConsent.Checked;
         if (_cmbProvider.SelectedItem is SttProviderKind prov)
-            _settings.CloudProvider = prov;
+            candidate.CloudProvider = prov;
 
-        _settings.GroqModel = string.IsNullOrWhiteSpace(_txtGroqModel.Text) ? "whisper-large-v3-turbo" : _txtGroqModel.Text.Trim();
-        _settings.OpenAiModel = string.IsNullOrWhiteSpace(_txtOpenAiModel.Text) ? "gpt-4o-mini-transcribe" : _txtOpenAiModel.Text.Trim();
-        _settings.GeminiModel = string.IsNullOrWhiteSpace(_txtGeminiModel.Text) ? "gemini-transcribe-1" : _txtGeminiModel.Text.Trim();
-        _settings.GeminiTranscriptionMode = _cmbGeminiMode.SelectedItem?.ToString() ?? "smart";
-        _settings.GoogleProjectId = _txtGoogleProject.Text.Trim();
-        _settings.GoogleModel = string.IsNullOrWhiteSpace(_txtGoogleModel.Text) ? "short" : _txtGoogleModel.Text.Trim();
+        candidate.GroqModel = string.IsNullOrWhiteSpace(_txtGroqModel.Text) ? "whisper-large-v3-turbo" : _txtGroqModel.Text.Trim();
+        candidate.OpenAiModel = string.IsNullOrWhiteSpace(_txtOpenAiModel.Text) ? "gpt-4o-mini-transcribe" : _txtOpenAiModel.Text.Trim();
+        candidate.GeminiModel = string.IsNullOrWhiteSpace(_txtGeminiModel.Text) ? "gemini-transcribe-1" : _txtGeminiModel.Text.Trim();
+        candidate.GeminiTranscriptionMode = _cmbGeminiMode.SelectedItem?.ToString() ?? "smart";
+        candidate.GoogleProjectId = _txtGoogleProject.Text.Trim();
+        candidate.GoogleModel = string.IsNullOrWhiteSpace(_txtGoogleModel.Text) ? "short" : _txtGoogleModel.Text.Trim();
 
-        _settings.CloudTimeoutMs = (int)_numTimeoutMs.Value;
-        _settings.MonthlyBudgetJpy = (double)_numBudgetJpy.Value;
-        _settings.WorkerIdleUnloadMinutes = (int)_numIdleMinutes.Value;
+        candidate.CloudTimeoutMs = (int)_numTimeoutMs.Value;
+        candidate.MonthlyBudgetJpy = (double)_numBudgetJpy.Value;
+        candidate.WorkerIdleUnloadMinutes = (int)_numIdleMinutes.Value;
 
-        _settings.UserDictionary = _txtDictionary.Text.Trim();
-        _settings.AutoPasteAfterCopy = _chkAutoPaste.Checked;
-        _settings.OverlayOpacityPercent = (int)_numOpacityPercent.Value;
-        _settings.OverlayFadeDurationMs = (int)_numFadeDurationMs.Value;
-        _settings.EnableLlmRefine = _chkLlmRefine.Checked;
-        _settings.GroqLlmModel = string.IsNullOrWhiteSpace(_txtGroqLlmModel.Text) ? "openai/gpt-oss-20b" : _txtGroqLlmModel.Text.Trim();
-        _settings.GeminiLlmModel = string.IsNullOrWhiteSpace(_txtGeminiLlmModel.Text) ? "gemini-3.5-flash-lite" : _txtGeminiLlmModel.Text.Trim();
-        _settings.EnableLocalPostProcess = _chkPostProcess.Checked;
-        _settings.RemoveFillers = _chkRemoveFillers.Checked;
-        _settings.PlayStartSound = _chkStartSound.Checked;
-        _settings.ExcludeFromClipboardHistory = _chkExcludeClipHistory.Checked;
+        candidate.UserDictionary = _txtDictionary.Text.Trim();
+        candidate.AutoPasteAfterCopy = _chkAutoPaste.Checked;
+        candidate.OverlayOpacityPercent = (int)_numOpacityPercent.Value;
+        candidate.OverlayFadeDurationMs = (int)_numFadeDurationMs.Value;
+        candidate.EnableLlmRefine = _chkLlmRefine.Checked;
+        candidate.GroqLlmModel = string.IsNullOrWhiteSpace(_txtGroqLlmModel.Text) ? "openai/gpt-oss-20b" : _txtGroqLlmModel.Text.Trim();
+        candidate.GeminiLlmModel = string.IsNullOrWhiteSpace(_txtGeminiLlmModel.Text) ? "gemini-3.5-flash-lite" : _txtGeminiLlmModel.Text.Trim();
+        candidate.EnableLocalPostProcess = _chkPostProcess.Checked;
+        candidate.RemoveFillers = _chkRemoveFillers.Checked;
+        candidate.PlayStartSound = _chkStartSound.Checked;
+        candidate.ExcludeFromClipboardHistory = _chkExcludeClipHistory.Checked;
 
-        _settings.HotkeyModifiers = mods;
+        candidate.HotkeyModifiers = mods;
         if (_cmbHotkeyKey.SelectedItem is Keys k)
-            _settings.HotkeyVirtualKey = (uint)k;
+            candidate.HotkeyVirtualKey = (uint)k;
+        candidate.EnableDoubleTapTranslation = _chkDoubleTapTranslation.Checked;
 
-        // API キーは入力があったものだけ形式検証してから DPAPI 更新（伏せ字による別文章の誤貼り付け防止）
-        if (!TryValidateAndSaveKey("Groq API キー", "groq_api_key", _txtGroqKey.Text)) return;
-        if (!TryValidateAndSaveKey("OpenAI API キー", "openai_api_key", _txtOpenAiKey.Text)) return;
-        if (!TryValidateAndSaveKey("Gemini API キー", "gemini_api_key", _txtGeminiKey.Text)) return;
-        if (!TryValidateAndSaveKey("Google Access Token", "google_access_token", _txtGoogleToken.Text)) return;
+        // 3. 検証成功後にだけ設定保存・シークレット保存を行う
+        try
+        {
+            AppPaths.SaveSettings(candidate);
+            foreach (string deletedKey in _pendingDeletedKeys)
+            {
+                if (!validatedKeys.Any(v => string.Equals(v.SecretKey, deletedKey, StringComparison.Ordinal)))
+                    _secretStore.SetSecret(deletedKey, null);
+            }
+            foreach (var (secretKey, trimmedValue) in validatedKeys)
+            {
+                _secretStore.SetSecret(secretKey, trimmedValue);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"設定の保存に失敗しました: {ex.Message}",
+                "QuickVoice 設定", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
 
-        AppPaths.SaveSettings(_settings);
+        CopySettings(candidate, _settings);
         DialogResult = DialogResult.OK;
         Close();
     }
 
-    private bool TryValidateAndSaveKey(string label, string secretKeyName, string? raw)
+    private static void CopySettings(AppSettings source, AppSettings target)
     {
+        foreach (var prop in typeof(AppSettings).GetProperties())
+        {
+            if (prop.CanRead && prop.CanWrite)
+                prop.SetValue(target, prop.GetValue(source));
+        }
+    }
+
+    private static bool TryValidateKey(string label, string? raw, out string? trimmed)
+    {
+        trimmed = null;
         if (string.IsNullOrWhiteSpace(raw))
             return true;
 
-        string trimmed = raw.Trim();
-        foreach (char c in trimmed)
+        string candidate = raw.Trim();
+        foreach (char c in candidate)
         {
             if (c < 33 || c > 126)
             {
@@ -349,7 +402,7 @@ public sealed class SettingsForm : Form
             }
         }
 
-        _secretStore.SetSecret(secretKeyName, trimmed);
+        trimmed = candidate;
         return true;
     }
 }

@@ -58,31 +58,56 @@ public static class AutoPasteSender
     public static async Task<bool> TryPasteToWindowAsync(
         IntPtr targetHwnd,
         IntPtr selfHwnd,
+        uint? expectedClipboardSequence = null,
         int maxForegroundWaitMs = 300,
-        bool waitUntilSelfHidden = false)
+        bool waitUntilSelfHidden = false,
+        CancellationToken ct = default)
     {
         try
         {
-            if (!IsValidPasteTarget(targetHwnd, selfHwnd))
+            if (ct.IsCancellationRequested || !IsValidPasteTarget(targetHwnd, selfHwnd))
+                return false;
+
+            if (expectedClipboardSequence.HasValue
+                && NativeMethods.GetClipboardSequenceNumber() != expectedClipboardSequence.Value)
                 return false;
 
             // 1. 明示要求時のみオーバーレイ非表示完了まで待機（WS_EX_NOACTIVATE オーバーレイは確定表示中もフォーカスを奪わない）
             if (waitUntilSelfHidden)
-                await WaitUntilWindowHiddenAsync(selfHwnd, maxWaitMs: 600).ConfigureAwait(false);
+                await WaitUntilWindowHiddenAsync(selfHwnd, maxWaitMs: 600, ct).ConfigureAwait(false);
 
             // 2. ホットキーの修飾キー（Alt/Shift/Win）が離されるのを待機
-            await WaitForModifierReleaseAsync(maxWaitMs: 250).ConfigureAwait(false);
+            await WaitForModifierReleaseAsync(maxWaitMs: 250, ct).ConfigureAwait(false);
 
             // 3. 対象ウィンドウを確実に前面化（必要に応じて AttachThreadInput を併用）し、最大 300ms 一致待ち
-            bool focused = await EnsureForegroundAsync(targetHwnd, maxForegroundWaitMs).ConfigureAwait(false);
+            bool focused = await EnsureForegroundAsync(targetHwnd, maxForegroundWaitMs, ct).ConfigureAwait(false);
             if (!focused)
                 return false;
 
             // WinUI 3（Windows 11 ストア版メモ帳）のフォーカス・クリップボード受領安定化待ち
-            await Task.Delay(35).ConfigureAwait(false);
+            await Task.Delay(35, ct).ConfigureAwait(false);
 
-            // 4. スキャンコード付きで Ctrl+V を段階送信（WinUI 3 / RichEditD2DPT でも確実に取りこぼさない）
-            return await SendCtrlVReliableAsync().ConfigureAwait(false);
+            bool CanStillPaste()
+            {
+                if (ct.IsCancellationRequested) return false;
+                if (!IsValidPasteTarget(targetHwnd, selfHwnd)) return false;
+                IntPtr targetRoot = GetRootOrSelf(targetHwnd);
+                if (!IsTargetForeground(targetHwnd, targetRoot)) return false;
+                if (expectedClipboardSequence.HasValue
+                    && NativeMethods.GetClipboardSequenceNumber() != expectedClipboardSequence.Value)
+                    return false;
+                return true;
+            }
+
+            if (!CanStillPaste())
+                return false;
+
+            // 4. スキャンコード付きで Ctrl+V を段階送信（送信直前にも対象・前面・クリップボードを再確認）
+            return await SendCtrlVReliableAsync(CanStillPaste, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
         catch
         {
@@ -91,17 +116,18 @@ public static class AutoPasteSender
         }
     }
 
-    private static async Task WaitUntilWindowHiddenAsync(IntPtr selfHwnd, int maxWaitMs)
+    private static async Task WaitUntilWindowHiddenAsync(IntPtr selfHwnd, int maxWaitMs, CancellationToken ct)
     {
         if (selfHwnd == IntPtr.Zero) return;
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < maxWaitMs && IsWindowVisible(selfHwnd))
         {
-            await Task.Delay(15).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(15, ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task<bool> EnsureForegroundAsync(IntPtr targetHwnd, int maxWaitMs)
+    private static async Task<bool> EnsureForegroundAsync(IntPtr targetHwnd, int maxWaitMs, CancellationToken ct)
     {
         IntPtr targetRoot = GetRootOrSelf(targetHwnd);
         if (IsTargetForeground(targetHwnd, targetRoot))
@@ -115,6 +141,7 @@ public static class AutoPasteSender
 
         while (sw.ElapsedMilliseconds < maxWaitMs)
         {
+            ct.ThrowIfCancellationRequested();
             if (IsTargetForeground(targetHwnd, targetRoot))
                 return true;
 
@@ -125,7 +152,7 @@ public static class AutoPasteSender
                 TryBringToForeground(targetHwnd, useAttachThreadInput: true);
             }
 
-            await Task.Delay(15).ConfigureAwait(false);
+            await Task.Delay(15, ct).ConfigureAwait(false);
         }
 
         return IsTargetForeground(targetHwnd, targetRoot);
@@ -187,8 +214,11 @@ public static class AutoPasteSender
         }
     }
 
-    public static async Task<bool> SendCtrlVReliableAsync()
+    public static async Task<bool> SendCtrlVReliableAsync(Func<bool>? preSendCheck = null, CancellationToken ct = default)
     {
+        if (ct.IsCancellationRequested || (preSendCheck != null && !preSendCheck()))
+            return false;
+
         ushort ctrlScan = (ushort)MapVirtualKey(VK_CONTROL, MAPVK_VK_TO_VSC);
         ushort vScan = (ushort)MapVirtualKey(VK_V, MAPVK_VK_TO_VSC);
 
@@ -197,21 +227,30 @@ public static class AutoPasteSender
         if (SendInput(1, new[] { MakeKeyInput(VK_CONTROL, ctrlScan, keyUp: false) }, size) != 1)
             return false;
 
+        bool vPressed = false;
         try
         {
-            await Task.Delay(15).ConfigureAwait(false);
+            await Task.Delay(15, ct).ConfigureAwait(false);
+            if (preSendCheck != null && !preSendCheck())
+                return false;
+
             if (SendInput(1, new[] { MakeKeyInput(VK_V, vScan, keyUp: false) }, size) != 1)
                 return false;
+            vPressed = true;
 
             await Task.Delay(15).ConfigureAwait(false);
             if (SendInput(1, new[] { MakeKeyInput(VK_V, vScan, keyUp: true) }, size) != 1)
                 return false;
+            vPressed = false;
 
             await Task.Delay(15).ConfigureAwait(false);
             return true;
         }
         finally
         {
+            if (vPressed)
+                SendInput(1, new[] { MakeKeyInput(VK_V, vScan, keyUp: true) }, size);
+
             // Ctrl キーが押しっぱなしにならないよう必ず解放する
             SendInput(1, new[] { MakeKeyInput(VK_CONTROL, ctrlScan, keyUp: true) }, size);
         }
@@ -233,18 +272,19 @@ public static class AutoPasteSender
         }
     };
 
-    private static async Task WaitForModifierReleaseAsync(int maxWaitMs)
+    private static async Task WaitForModifierReleaseAsync(int maxWaitMs, CancellationToken ct)
     {
         int waited = 0;
         while (waited < maxWaitMs)
         {
+            ct.ThrowIfCancellationRequested();
             bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             bool winDown = ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
             if (!altDown && !shiftDown && !winDown)
                 return;
 
-            await Task.Delay(15).ConfigureAwait(false);
+            await Task.Delay(15, ct).ConfigureAwait(false);
             waited += 15;
         }
     }

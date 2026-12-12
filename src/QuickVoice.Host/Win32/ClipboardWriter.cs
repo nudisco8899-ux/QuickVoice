@@ -13,30 +13,45 @@ public static class ClipboardWriter
     private static readonly uint CfCanIncludeHistory = NativeMethods.RegisterClipboardFormat("CanIncludeInClipboardHistory");
     private static readonly uint CfCanUploadToCloud = NativeMethods.RegisterClipboardFormat("CanUploadToCloudClipboard");
 
-    public static async Task<(bool Success, string? ErrorMessage)> TrySetTextWithRetryAsync(
+    public static async Task<(bool Success, string? ErrorMessage, uint SequenceNumber)> TrySetTextWithRetryAsync(
         string text,
         bool excludeFromHistoryAndCloud,
+        CancellationToken ct = default,
         int maxAttempts = 5,
         int retryDelayMs = 20)
     {
-        if (text == null) return (false, "コピー対象が空です");
+        if (text == null) return (false, "コピー対象が空です", 0);
 
         int lastErr = 0;
+        bool exclusionFailed = false;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            if (TryWriteOnce(text, excludeFromHistoryAndCloud, out lastErr))
-                return (true, null);
+            ct.ThrowIfCancellationRequested();
+
+            if (TryWriteOnce(text, excludeFromHistoryAndCloud, out lastErr, out exclusionFailed, out uint seq))
+                return (true, null, seq);
 
             if (attempt < maxAttempts)
-                await Task.Delay(retryDelayMs).ConfigureAwait(false);
+                await Task.Delay(retryDelayMs, ct).ConfigureAwait(false);
         }
 
-        return (false, $"クリップボードへの書き込みに失敗しました (Win32 Error={lastErr}, {maxAttempts}回試行)");
+        string msg = exclusionFailed
+            ? $"クリップボード履歴・クラウド同期の除外設定に失敗しました (Win32 Error={lastErr}, {maxAttempts}回試行)"
+            : $"クリップボードへの書き込みに失敗しました (Win32 Error={lastErr}, {maxAttempts}回試行)";
+        return (false, msg, 0);
     }
 
-    private static bool TryWriteOnce(string text, bool excludeFromHistoryAndCloud, out int lastError)
+    private static bool TryWriteOnce(
+        string text,
+        bool excludeFromHistoryAndCloud,
+        out int lastError,
+        out bool exclusionFailed,
+        out uint sequenceNumber)
     {
         lastError = 0;
+        exclusionFailed = false;
+        sequenceNumber = 0;
+
         if (!NativeMethods.OpenClipboard(IntPtr.Zero))
         {
             lastError = Marshal.GetLastWin32Error();
@@ -57,11 +72,17 @@ public static class ClipboardWriter
             if (excludeFromHistoryAndCloud)
             {
                 // DWORD 0 を書くことで Windows 11 のクリップボード履歴・クラウド同期から除外
-                SetDwordFormatUnsafe(CfExcludeMonitor, 0);
-                SetDwordFormatUnsafe(CfCanIncludeHistory, 0);
-                SetDwordFormatUnsafe(CfCanUploadToCloud, 0);
+                if (!SetDwordFormatUnsafe(CfExcludeMonitor, 0, out lastError)
+                    || !SetDwordFormatUnsafe(CfCanIncludeHistory, 0, out lastError)
+                    || !SetDwordFormatUnsafe(CfCanUploadToCloud, 0, out lastError))
+                {
+                    exclusionFailed = true;
+                    NativeMethods.EmptyClipboard();
+                    return false;
+                }
             }
 
+            sequenceNumber = NativeMethods.GetClipboardSequenceNumber();
             return true;
         }
         finally
@@ -109,17 +130,28 @@ public static class ClipboardWriter
         return true;
     }
 
-    private static void SetDwordFormatUnsafe(uint format, int value)
+    private static bool SetDwordFormatUnsafe(uint format, int value, out int lastError)
     {
-        if (format == 0) return;
+        lastError = 0;
+        if (format == 0)
+        {
+            lastError = Marshal.GetLastWin32Error();
+            return false;
+        }
+
         IntPtr hGlobal = NativeMethods.GlobalAlloc(NativeMethods.GMEM_MOVEABLE, (UIntPtr)4);
-        if (hGlobal == IntPtr.Zero) return;
+        if (hGlobal == IntPtr.Zero)
+        {
+            lastError = Marshal.GetLastWin32Error();
+            return false;
+        }
 
         IntPtr locked = NativeMethods.GlobalLock(hGlobal);
         if (locked == IntPtr.Zero)
         {
+            lastError = Marshal.GetLastWin32Error();
             NativeMethods.GlobalFree(hGlobal);
-            return;
+            return false;
         }
 
         try
@@ -133,7 +165,11 @@ public static class ClipboardWriter
 
         if (NativeMethods.SetClipboardData(format, hGlobal) == IntPtr.Zero)
         {
+            lastError = Marshal.GetLastWin32Error();
             NativeMethods.GlobalFree(hGlobal);
+            return false;
         }
+
+        return true;
     }
 }

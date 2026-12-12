@@ -14,8 +14,9 @@ public sealed class VoiceOverlayForm : Form
 {
     private const int HotkeyToggleId = 0x5156;
     private const int HotkeyEscId = 0x5157;
+    private const int HotkeyConfirmEnterId = 0x5158;
     private const int CanvasWidth = 520;
-    private const int CanvasHeight = 200;
+    private const int CanvasHeight = 240;
 
     private readonly VoiceSessionController _controller;
     private readonly AudioDeviceWatcher _deviceWatcher = new();
@@ -42,6 +43,9 @@ public sealed class VoiceOverlayForm : Form
     private bool _webViewSuspended;
     private bool _overlayVisible;
     private bool _escHotkeyRegistered;
+    private bool _enterHotkeyRegistered;
+    private bool _enterHotkeyFailed;
+    private long _lastAppliedSeq;
     private bool _allowRealClose;
     private bool _wtsRegistered;
     private UiStateSnapshot? _latestSnapshot;
@@ -156,6 +160,11 @@ public sealed class VoiceOverlayForm : Form
             if (id == HotkeyEscId)
             {
                 HandleEscCancel();
+                return;
+            }
+            if (id == HotkeyConfirmEnterId)
+            {
+                _ = _controller.ConfirmPendingTranslationAsync(useJapanese: false);
                 return;
             }
         }
@@ -391,6 +400,7 @@ public sealed class VoiceOverlayForm : Form
 
         PositionBottomCenter();
         RegisterEscHotkey();
+        SyncEnterHotkey();
         _ = ShowOverlayWithHandshakeAsync(gen);
     }
 
@@ -444,22 +454,7 @@ public sealed class VoiceOverlayForm : Form
         if (_webViewReady && _webView.CoreWebView2 != null)
         {
             var snap = _latestSnapshot;
-            string enterPayload = JsonSerializer.Serialize(new
-            {
-                type = "enter",
-                state = snap?.UiState ?? "idle",
-                status = snap?.StatusMessage ?? "",
-                isError = snap?.IsError ?? false,
-                routeLabel = snap?.ShortRouteLabel ?? "Groq",
-                isLocal = snap?.IsLocalRoute ?? false,
-                hotkeyLabel = snap?.HotkeyLabel ?? VoiceSessionController.FormatHotkey(_controller.Settings.HotkeyModifiers, _controller.Settings.HotkeyVirtualKey),
-                maxSeconds = snap?.MaxSeconds ?? _controller.Settings.MaxRecordingSeconds,
-                elapsedMs = snap?.RecordingElapsedMs ?? 0,
-                showRetryCopy = snap?.ShowRetryCopy ?? false,
-                copyText = snap?.CopyText,
-                fadeMs = FadeDurationMs,
-                glassOpacity = GlassOpacity
-            });
+            string enterPayload = BuildWebStatePayload("enter", snap);
             try
             {
                 _ = _webView.CoreWebView2.ExecuteScriptAsync($"window.qvUpdate && window.qvUpdate({enterPayload});");
@@ -475,6 +470,13 @@ public sealed class VoiceOverlayForm : Form
         _overlayVisible = false;
         _miShowHide.Text = "入力ウィンドウを表示";
         UnregisterEscHotkey();
+        UnregisterEnterHotkey();
+
+        // I4: オーバーレイ非表示のとき状態は必ず Idle にする
+        if (_controller.State != AppState.Idle)
+        {
+            _controller.InvalidateCurrentSession("非表示化しました", killWorkerIfTranscribing: true);
+        }
 
         if (!base.Visible)
         {
@@ -578,6 +580,12 @@ public sealed class VoiceOverlayForm : Form
                 case "retryCopy":
                     _ = _controller.RetryCopyLastFailedAsync();
                     break;
+                case "confirm":
+                    _ = _controller.ConfirmPendingTranslationAsync(useJapanese: false);
+                    break;
+                case "confirmJapanese":
+                    _ = _controller.ConfirmPendingTranslationAsync(useJapanese: true);
+                    break;
             }
         }
         catch { }
@@ -585,18 +593,73 @@ public sealed class VoiceOverlayForm : Form
 
     private void ApplyUiSnapshot(UiStateSnapshot snap)
     {
+        // I7: 古い Seq のスナップショットを破棄する
+        if (snap.Seq <= _lastAppliedSeq) return;
+        _lastAppliedSeq = snap.Seq;
+
         _latestSnapshot = snap;
         _miLocalOnly.Checked = _controller.Settings.LocalOnlyMode;
         _miStatusInfo.Text = $"{snap.RouteLabel} | {snap.CostLabel}";
         _miReleaseWorker.Enabled = _controller.WorkerManager.IsRunning;
 
-        string trayTip = $"QuickVoice - {snap.RouteLabel} ({snap.State})";
+        string stateLabel = snap.State switch
+        {
+            AppState.Recording => snap.IsTranslationMode ? "翻訳録音中" : "録音中",
+            AppState.Transcribing => snap.IsTranslationMode ? "翻訳中" : "認識中",
+            AppState.Confirming => "翻訳確認待ち",
+            AppState.Commit => "確定",
+            _ => "待機中"
+        };
+        string trayTip = $"QuickVoice - {snap.RouteLabel} ({stateLabel})";
         _trayIcon.Text = trayTip.Length <= 63 ? trayTip : trayTip[..63];
         UpdateTrayIconVisual(snap.State, snap.IsLocalRoute);
 
-        // ウィンドウサイズは 520×200 固定のまま（implementation.md §1: リサイズしない）
+        // I6: Enter ホットキーはライブの State == Confirming かつ表示中のときだけ登録する
+        SyncEnterHotkey();
+
+        // ウィンドウサイズは 520×240 固定のまま（リサイズしない）
         if (_overlayVisible)
             PushStateToWebView(snap);
+    }
+
+    private string BuildWebStatePayload(string type, UiStateSnapshot? snap)
+    {
+        bool isConfirming = snap != null && snap.State == AppState.Confirming && snap.AwaitingConfirmation;
+        string status = snap?.StatusMessage ?? "";
+        if (isConfirming && _enterHotkeyFailed)
+        {
+            status = "翻訳を確認してください（ボタンで送信 / Escでキャンセル）";
+        }
+
+        object? segmentsPayload = isConfirming && snap?.SourceSegments != null
+            ? snap.SourceSegments.Select(s => new { text = s.Text, changed = s.Changed }).ToArray()
+            : null;
+
+        return JsonSerializer.Serialize(new
+        {
+            type,
+            seq = snap?.Seq ?? 0,
+            state = snap?.UiState ?? "idle",
+            status,
+            isError = snap?.IsError ?? false,
+            routeLabel = snap?.ShortRouteLabel ?? "Groq",
+            isLocal = snap?.IsLocalRoute ?? false,
+            costLabel = snap?.CostLabel ?? "",
+            hotkeyLabel = snap?.HotkeyLabel ?? VoiceSessionController.FormatHotkey(_controller.Settings.HotkeyModifiers, _controller.Settings.HotkeyVirtualKey),
+            maxSeconds = snap?.MaxSeconds ?? _controller.Settings.MaxRecordingSeconds,
+            elapsedMs = snap?.RecordingElapsedMs ?? 0,
+            showRetryCopy = snap?.ShowRetryCopy ?? false,
+            copyText = snap?.CopyText,
+            keepResultBox = snap?.KeepResultBox ?? false,
+            sourceText = isConfirming ? snap?.SourceText : null,
+            translationText = isConfirming ? snap?.TranslationText : null,
+            translationNote = isConfirming ? snap?.TranslationNote : null,
+            isTranslationMode = snap?.IsTranslationMode ?? false,
+            awaitingConfirmation = isConfirming,
+            sourceSegments = segmentsPayload,
+            fadeMs = FadeDurationMs,
+            glassOpacity = GlassOpacity
+        });
     }
 
     private void PushStateToWebView(UiStateSnapshot snap)
@@ -604,24 +667,7 @@ public sealed class VoiceOverlayForm : Form
         if (!_webViewReady || _webViewSuspended || _webView.CoreWebView2 == null) return;
         try
         {
-            string payload = JsonSerializer.Serialize(new
-            {
-                type = "state",
-                state = snap.UiState,
-                status = snap.StatusMessage,
-                isError = snap.IsError,
-                routeLabel = snap.ShortRouteLabel,
-                isLocal = snap.IsLocalRoute,
-                costLabel = snap.CostLabel,
-                hotkeyLabel = snap.HotkeyLabel,
-                maxSeconds = snap.MaxSeconds,
-                elapsedMs = snap.RecordingElapsedMs,
-                showRetryCopy = snap.ShowRetryCopy,
-                copyText = snap.CopyText,
-                keepResultBox = snap.KeepResultBox,
-                fadeMs = FadeDurationMs,
-                glassOpacity = GlassOpacity
-            });
+            string payload = BuildWebStatePayload("state", snap);
             _ = _webView.CoreWebView2.ExecuteScriptAsync($"window.qvUpdate && window.qvUpdate({payload});");
         }
         catch { }
@@ -712,6 +758,34 @@ public sealed class VoiceOverlayForm : Form
         _escHotkeyRegistered = false;
     }
 
+    private void SyncEnterHotkey()
+    {
+        if (!IsHandleCreated) return;
+        bool shouldRegister = _overlayVisible && _controller.State == AppState.Confirming;
+        if (shouldRegister)
+        {
+            if (!_enterHotkeyRegistered)
+            {
+                _enterHotkeyRegistered = NativeMethods.RegisterHotKey(Handle, HotkeyConfirmEnterId, NativeMethods.MOD_NOREPEAT, NativeMethods.VK_RETURN);
+                _enterHotkeyFailed = !_enterHotkeyRegistered;
+            }
+        }
+        else
+        {
+            UnregisterEnterHotkey();
+        }
+    }
+
+    private void UnregisterEnterHotkey()
+    {
+        if (IsHandleCreated && _enterHotkeyRegistered)
+        {
+            NativeMethods.UnregisterHotKey(Handle, HotkeyConfirmEnterId);
+        }
+        _enterHotkeyRegistered = false;
+        _enterHotkeyFailed = false;
+    }
+
     private void CheckFullscreenAndReleaseWorker()
     {
         if (_controller.State == AppState.Idle && _controller.WorkerManager.IsRunning)
@@ -725,15 +799,25 @@ public sealed class VoiceOverlayForm : Form
 
     private void OpenSettingsDialog()
     {
+        if (_controller.State is AppState.Transcribing or AppState.Confirming)
+        {
+            _controller.InvalidateCurrentSession("設定を開いたためセッションをキャンセルしました", killWorkerIfTranscribing: true);
+        }
+
         UnregisterEscHotkey();
+        UnregisterEnterHotkey();
         using var dlg = new SettingsForm(_controller.Settings, _controller.SecretStore, _controller.BudgetGuard);
         if (dlg.ShowDialog() == DialogResult.OK)
         {
-            _controller.ApplySettings(_controller.Settings);
+            _controller.ApplySettings(dlg.UpdatedSettings);
             RegisterConfiguredHotkey(notifyOnFailure: true);
             PushAppearanceToWebView();
         }
-        if (_overlayVisible) RegisterEscHotkey();
+        if (_overlayVisible)
+        {
+            RegisterEscHotkey();
+            SyncEnterHotkey();
+        }
     }
 
     public void ExitCompletely()
@@ -784,6 +868,7 @@ public sealed class VoiceOverlayForm : Form
         {
             AppState.Recording => Color.FromArgb(239, 68, 68),
             AppState.Transcribing => Color.FromArgb(245, 158, 11),
+            AppState.Confirming => Color.FromArgb(56, 189, 248),
             AppState.Commit => Color.FromArgb(34, 197, 94),
             _ => isLocal ? Color.FromArgb(16, 185, 129) : Color.FromArgb(59, 130, 246)
         };
@@ -905,10 +990,10 @@ public sealed class VoiceOverlayForm : Form
         ShowOverlayNoActivate();
         await Task.Delay(350);
 
-        var (copied, err) = await ClipboardWriter.TrySetTextWithRetryAsync(text, excludeFromHistoryAndCloud: false);
+        var (copied, err, clipSeq) = await ClipboardWriter.TrySetTextWithRetryAsync(text, excludeFromHistoryAndCloud: false);
         sb.AppendLine($"Copied={copied} (Err={err ?? "none"})");
 
-        bool pasted = await AutoPasteSender.TryPasteToWindowAsync(targetHwnd, Handle, maxForegroundWaitMs: 300);
+        bool pasted = await AutoPasteSender.TryPasteToWindowAsync(targetHwnd, Handle, expectedClipboardSequence: clipSeq, maxForegroundWaitMs: 300);
         sb.AppendLine($"Pasted={pasted}");
         HideOverlayOnly();
         await Task.Delay(350);
@@ -926,6 +1011,7 @@ public sealed class VoiceOverlayForm : Form
             {
                 NativeMethods.UnregisterHotKey(Handle, HotkeyToggleId);
                 NativeMethods.UnregisterHotKey(Handle, HotkeyEscId);
+                NativeMethods.UnregisterHotKey(Handle, HotkeyConfirmEnterId);
                 if (_wtsRegistered) NativeMethods.WTSUnRegisterSessionNotification(Handle);
             }
             _trayIcon.Visible = false;

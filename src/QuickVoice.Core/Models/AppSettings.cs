@@ -69,6 +69,11 @@ public sealed class AppSettings
     public string GeminiLlmModel { get; set; } = "gemini-3.5-flash-lite";
     public int LlmTimeoutMs { get; set; } = 2500;
 
+    // 翻訳モード（同一ショートカット2回押し）
+    public bool EnableDoubleTapTranslation { get; set; } = true;
+    public int TranslationDoubleTapWindowMs { get; set; } = 500;
+    public int TranslationTimeoutMs { get; set; } = 4000;
+
     // ホットキー（既定: Ctrl+Alt+Space。Ctrl+Shift+Space は Windows IME 等と競合しやすいため回避）
     // Win32 Modifiers: Alt=1, Ctrl=2, Shift=4, Win=8
     public uint HotkeyModifiers { get; set; } = 2 | 1;
@@ -84,6 +89,8 @@ public sealed class AppSettings
     // ウィンドウ位置の記憶（表示時にマルチモニタ作業領域内へ必ず補正する）
     public int? WindowLeft { get; set; }
     public int? WindowTop { get; set; }
+
+    public AppSettings Clone() => (AppSettings)MemberwiseClone();
 }
 
 public static class AppPaths

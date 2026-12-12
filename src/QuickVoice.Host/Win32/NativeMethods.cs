@@ -32,6 +32,7 @@ internal static class NativeMethods
     public const uint MOD_WIN = 0x0008;
     public const uint MOD_NOREPEAT = 0x4000;
 
+    public const uint VK_RETURN = 0x0D;
     public const uint VK_ESCAPE = 0x1B;
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -72,6 +73,9 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool CloseClipboard();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetClipboardSequenceNumber();
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);

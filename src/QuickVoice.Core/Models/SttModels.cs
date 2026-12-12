@@ -14,7 +14,14 @@ public enum AppState
     Idle,
     Recording,
     Transcribing,
+    Confirming,
     Commit
+}
+
+public enum DictationMode
+{
+    Normal,
+    Translation
 }
 
 public sealed record SttRequest(

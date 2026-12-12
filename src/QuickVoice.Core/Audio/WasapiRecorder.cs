@@ -24,7 +24,10 @@ public sealed class WasapiRecorder : IDisposable
     private MemoryStream? _rawBuffer;
     private WaveFormat? _captureFormat;
     private System.Threading.Timer? _maxDurationTimer;
+    private TaskCompletionSource<bool>? _recordingStoppedTcs;
+    private int _captureGeneration;
     private volatile bool _isRecording;
+    private volatile bool _acceptingData;
     private volatile bool _reachedMaxDuration;
 
     public int MaxDurationSeconds { get; set; } = 30;
@@ -64,6 +67,9 @@ public sealed class WasapiRecorder : IDisposable
                 capture.RecordingStopped += OnRecordingStopped;
 
                 _capture = capture;
+                _captureGeneration++;
+                _recordingStoppedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _acceptingData = true;
                 _isRecording = true;
 
                 capture.StartRecording();
@@ -109,6 +115,9 @@ public sealed class WasapiRecorder : IDisposable
         byte[] rawBytes;
         WaveFormat? format;
         bool reachedMax;
+        WasapiCapture? capture;
+        TaskCompletionSource<bool>? stoppedTcs;
+        int gen;
 
         lock (_sync)
         {
@@ -122,9 +131,27 @@ public sealed class WasapiRecorder : IDisposable
             _maxDurationTimer?.Dispose();
             _maxDurationTimer = null;
 
-            try { _capture?.StopRecording(); } catch { }
+            capture = _capture;
+            stoppedTcs = _recordingStoppedTcs;
+            gen = _captureGeneration;
+        }
 
-            rawBytes = _rawBuffer?.ToArray() ?? Array.Empty<byte>();
+        // RecordingStopped 完了まで最終バッファの取り込みを継続してから確定する
+        try { capture?.StopRecording(); } catch { }
+        if (stoppedTcs != null)
+        {
+            try { stoppedTcs.Task.Wait(500); } catch { }
+        }
+
+        lock (_sync)
+        {
+            if (_captureGeneration != gen || _rawBuffer == null)
+            {
+                return new RecordingStopResult(Array.Empty<byte>(), 0, reachedMax);
+            }
+
+            _acceptingData = false;
+            rawBytes = _rawBuffer.ToArray();
             format = _captureFormat;
             CleanupCaptureUnsafe();
         }
@@ -152,6 +179,7 @@ public sealed class WasapiRecorder : IDisposable
         lock (_sync)
         {
             _isRecording = false;
+            _acceptingData = false;
             _reachedMaxDuration = false;
             _maxDurationTimer?.Dispose();
             _maxDurationTimer = null;
@@ -165,20 +193,32 @@ public sealed class WasapiRecorder : IDisposable
     {
         if (e.BytesRecorded <= 0) return;
         double level = 0;
+        bool emitLevel;
 
         lock (_sync)
         {
-            if (!_isRecording || _rawBuffer == null || _captureFormat == null) return;
+            if (!_acceptingData || _rawBuffer == null || _captureFormat == null) return;
             _rawBuffer.Write(e.Buffer, 0, e.BytesRecorded);
-            level = ComputeLevelFromNative(e.Buffer, e.BytesRecorded, _captureFormat);
+            emitLevel = _isRecording;
+            if (emitLevel)
+                level = ComputeLevelFromNative(e.Buffer, e.BytesRecorded, _captureFormat);
         }
 
-        LevelChanged?.Invoke(level);
+        if (emitLevel)
+            LevelChanged?.Invoke(level);
     }
 
     private void OnRecordingStopped(object? sender, StoppedEventArgs e)
     {
-        if (e.Exception != null)
+        bool shouldReportError;
+        lock (_sync)
+        {
+            if (ReferenceEquals(sender, _capture))
+                _recordingStoppedTcs?.TrySetResult(true);
+            shouldReportError = e.Exception != null && _isRecording;
+        }
+
+        if (shouldReportError && e.Exception != null)
         {
             CaptureError?.Invoke($"録音デバイスが中断されました: {e.Exception.Message}");
         }
@@ -217,6 +257,10 @@ public sealed class WasapiRecorder : IDisposable
 
     private void CleanupCaptureUnsafe()
     {
+        _acceptingData = false;
+        _recordingStoppedTcs?.TrySetResult(false);
+        _recordingStoppedTcs = null;
+
         if (_capture != null)
         {
             _capture.DataAvailable -= OnDataAvailable;

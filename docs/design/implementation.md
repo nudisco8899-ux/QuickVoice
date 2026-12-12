@@ -6,7 +6,7 @@
 
 **最重要。** 形状モーフィングをウィンドウのリサイズで実現してはならない。`SetWindowPos` を毎フレーム呼ぶと、レイヤードウィンドウでは再合成が追いつかず端がちらつき、`WS_EX_NOACTIVATE` でもフォーカス周りの副作用が出る。
 
-- ホストウィンドウは**常に固定サイズの透明キャンバス**（論理 **520×200**、下中央に配置、下端から 32px − 余白 ぶん下げて内側で位置合わせ）。
+- ホストウィンドウは**常に固定サイズの透明キャンバス**（論理 **520×240**、下中央に配置、下端から 32px − 余白 ぶん下げて内側で位置合わせ）。録音中・待機・確定・エラーは現行のコンパクトなシェル高さを維持し、翻訳確認（`confirm`）時のみ 204px 程度へ拡張する。
 - WebView2 の背景を透明にする（`DefaultBackgroundColor = Color.Transparent`）。ウィンドウは `WS_EX_LAYERED | WS_EX_TRANSPARENT`（クリック透過は `.shell` の領域だけ除外）。
 - 形は HTML 側の `.shell` が持つ。ウィンドウは一度も大きさを変えない。
 - DPI 変更（`WM_DPICHANGED`）でのみキャンバスを再計算する。CSS 側は `px` のまま（WebView2 が DPI スケールを掛ける）。
@@ -47,10 +47,13 @@
 | `fadeMs` | number | 設定の「フェード時間」。CSS 変数 `--dur-swap` に代入 |
 | `glassOpacity` | number 0.6–1.0 | 設定の「背景の不透明度」。`--glass-alpha` に代入 |
 | `level` | number 0–1 | 既存。**30Hz 以上で送る**（15Hz 以下だとバーが飛ぶ） |
-| `state` | string | `idle` / `recording` / `transcribing` / `commit` / `error` |
-| `routeLabel`, `isLocal` | 既存 | 認識中・確定の末尾バッジ |
+| `state` | string | `idle` / `recording` / `transcribing` / `confirm` / `commit` / `error` |
+| `seq` | number | 単調増加するスナップショット世代番号（古い `seq` は破棄） |
+| `sourceText` / `translationText` / `translationNote` / `sourceSegments` | string / array / null | `confirm` 状態でのみ非 null。本文は `textContent` / DOM ノードで描画し、終了時は DOM を消去する |
+| `isTranslationMode` / `awaitingConfirmation` | boolean | 翻訳セッション表示および確認待ち状態フラグ |
+| `routeLabel`, `isLocal` | 既存 | 認識中・確認・確定の末尾バッジ（翻訳セッションは「翻訳」） |
 
-WebView → ホストは既存の `toggle` / `cancel` / `hide` / `openSettings` / `retryCopy` に `ready-to-show` / `left` を追加。
+WebView → ホストは既存の `toggle` / `cancel` / `hide` / `openSettings` / `retryCopy` に `ready-to-show` / `left` / `confirm` / `confirmJapanese` を追加。
 
 ## 5. 不透明度スライダーの実装
 
@@ -76,3 +79,11 @@ WebView2（Chromium 111+）は `color-mix()` を解釈するが、確実を取�
 - [ ] 不透明度 60% で `ink-70` の文字が白背景・黒背景・写真の上すべてで読める
 - [ ] `prefers-reduced-motion` でフェードが残っている（即時切り替えになっていない）
 - [ ] 設定画面で API キーが平文で WebView に渡っていない
+
+## 8. 翻訳モードと `Confirming` 状態（v2 設計追記）
+
+- **状態遷移と競合制御 (`SessionGate`)**: `Idle → Recording → Transcribing → Confirming → Commit → Idle` の遷移、3 入口（Enter / メインショートカット / 画面ボタン）の原子的確定請求（最初の `await` より前に単一ロックで 1 件のみ成功）、確定後 600ms の入力ロックアウト、自動非表示世代管理、スナップショット `Seq` 発行を Core の `SessionGate` に集約している。
+- **Enter ホットキー**: ライブの `State == Confirming` かつオーバーレイ表示中のみ `RegisterHotKey(VK_RETURN | MOD_NOREPEAT)` を登録し、確定・キャンセル・非表示・設定オープン・終了時に必ず解除する。登録に失敗した場合はステータス文を「翻訳を確認してください（ボタンで送信 / Escでキャンセル）」へ切り替える。
+- **確認タイムアウト・DOM 保護**: 確認画面を 90 秒放置した場合はクリップボードに触れず自動キャンセル・非表示にする。日本語ハイライト（`sourceSegments`）は Rune 単位で計算し、`textContent` と `<mark>` ノードのみで構築する（1000 Rune 超では「差分未計算」、削除のみ変更時は「整形で一部が削除されています」を注記に表示）。
+- **確定・貼り付けの安全境界**: クリップボード書込成功を不可逆境界とし、書込成功前は `CancellationToken` でキャンセル可能、書込成功後の Esc は自動貼り付けのみを中止する。自動貼り付け直前に HWND・前面ウィンドウのルート・クリップボードのシーケンス番号を再確認し、不一致時はコピーのみで正常終了する。
+- **予算計上の制約**: クラウド呼び出しがサーバー処理後にタイムアウトした場合、プロバイダー側で課金されてもローカル推定コストへ計上されない可能性があるため、プロバイダー管理画面側での月額ハードリミット併用を前提とする。

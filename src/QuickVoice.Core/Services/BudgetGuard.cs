@@ -14,6 +14,7 @@ public sealed class MonthlyUsageRecord
     public int LocalFallbackCount { get; set; }
     public int LocalRequestCount { get; set; }
     public int LlmRequestCount { get; set; }
+    public int TranslationRequestCount { get; set; }
     public long LlmPromptTokens { get; set; }
     public long LlmCompletionTokens { get; set; }
     public double LlmEstimatedCostUsd { get; set; }
@@ -58,6 +59,7 @@ public sealed class BudgetGuard
                 LocalFallbackCount = _current.LocalFallbackCount,
                 LocalRequestCount = _current.LocalRequestCount,
                 LlmRequestCount = _current.LlmRequestCount,
+                TranslationRequestCount = _current.TranslationRequestCount,
                 LlmPromptTokens = _current.LlmPromptTokens,
                 LlmCompletionTokens = _current.LlmCompletionTokens,
                 LlmEstimatedCostUsd = _current.LlmEstimatedCostUsd,
@@ -72,16 +74,37 @@ public sealed class BudgetGuard
     /// </summary>
     public bool CanUseLlmRefine(double cutoffRatio = 0.80)
     {
+        return CanUseLlmWithEstimatedCost(0.0, cutoffRatio);
+    }
+
+    /// <summary>
+    /// 追加の推定USDコストを含めても予算カットオフ率（既定 80%）以内かを判定する。
+    /// 翻訳パイプライン開始時に整形＋翻訳の合計予算を1回で判定する用途にも使う。
+    /// </summary>
+    public bool CanUseLlmWithEstimatedCost(double estimatedAdditionalUsd, double cutoffRatio = 0.80)
+    {
         lock (_sync)
         {
             EnsureCurrentMonthUnsafe();
             if (MonthlyBudgetJpy <= 0) return false;
             double ratio = Math.Clamp(cutoffRatio, 0.10, 0.99);
-            return _current.EstimatedCostJpy < MonthlyBudgetJpy * ratio;
+            double limitJpy = MonthlyBudgetJpy * ratio;
+            double addJpy = Math.Max(0.0, estimatedAdditionalUsd) * UsdToJpyRate;
+            return _current.EstimatedCostJpy < limitJpy && (_current.EstimatedCostJpy + addJpy) <= limitJpy;
         }
     }
 
     public void RecordLlmCall(SttProviderKind provider, string modelName, int promptTokens, int completionTokens)
+    {
+        RecordLlmInternal(provider, modelName, promptTokens, completionTokens, isTranslation: false);
+    }
+
+    public void RecordTranslationCall(SttProviderKind provider, string modelName, int promptTokens, int completionTokens)
+    {
+        RecordLlmInternal(provider, modelName, promptTokens, completionTokens, isTranslation: true);
+    }
+
+    private void RecordLlmInternal(SttProviderKind provider, string modelName, int promptTokens, int completionTokens, bool isTranslation)
     {
         MonthlyUsageRecord snapshot;
         bool newlyExceeded = false;
@@ -90,7 +113,10 @@ public sealed class BudgetGuard
         {
             EnsureCurrentMonthUnsafe();
             double costUsd = EstimateLlmCostUsd(provider, modelName, promptTokens, completionTokens);
-            _current.LlmRequestCount++;
+            if (isTranslation)
+                _current.TranslationRequestCount++;
+            else
+                _current.LlmRequestCount++;
             _current.LlmPromptTokens += Math.Max(0, promptTokens);
             _current.LlmCompletionTokens += Math.Max(0, completionTokens);
             _current.LlmEstimatedCostUsd += costUsd;

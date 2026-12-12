@@ -30,7 +30,7 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    /* 固定サイズ 520×200 透明キャンバスの下中央に固定。高さ変化時は上辺だけが伸びる */
+    /* 固定サイズ 520×240 透明キャンバスの下中央に固定。高さ変化時は上辺だけが伸びる */
     .dock {
       position: fixed;
       left: 50%;
@@ -71,6 +71,7 @@
     .shell[data-state="recording"]    { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); cursor: pointer; }
     .shell[data-state="transcribing"] { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
     .shell[data-state="commit"]       { --w: 448px; --h: 140px; --r: var(--radius-lg, 26px); }
+    .shell[data-state="confirm"]      { --w: 464px; --h: 204px; --r: var(--radius-lg, 26px); padding: 10px 14px; }
     .shell[data-state="error"]        { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
 
     /* prepare 時の初期姿勢（1フレーム目にアニメーション前の姿を見せない） */
@@ -82,7 +83,8 @@
       transform: translateY(12px) scale(.94);
     }
     .shell.hidden .row,
-    .shell.hidden .reveal {
+    .shell.hidden .reveal,
+    .shell.hidden .confirm-panel {
       opacity: 0;
     }
 
@@ -98,7 +100,8 @@
         transform 220ms var(--ease-exit, cubic-bezier(.4,0,1,1));
     }
     .shell.leaving .row,
-    .shell.leaving .reveal {
+    .shell.leaving .reveal,
+    .shell.leaving .confirm-panel {
       opacity: 0;
       transition: opacity 100ms var(--ease-exit, cubic-bezier(.4,0,1,1));
     }
@@ -118,6 +121,7 @@
     .shell[data-state="transcribing"] .row,
     .shell[data-state="error"] .row { height: 52px; }
     .shell[data-state="commit"] .row { height: 24px; }
+    .shell[data-state="confirm"] .row { height: 20px; }
 
     /* ホバー時のみ現れる控えめな補助操作（設定・閉じる：絵文字なし線画SVG） */
     .hover-tools {
@@ -203,6 +207,10 @@
       background: var(--signal-think);
       animation: none;
     }
+    .shell[data-state="confirm"] .gl-dot::after {
+      background: var(--voice-500);
+      animation: none;
+    }
     @keyframes livePulse { 0%,100% { transform: scale(1); opacity: 1 } 50% { transform: scale(.84); opacity: .6 } }
 
 
@@ -276,9 +284,22 @@
       text-overflow: ellipsis;
     }
     .lyr-think .st-label { color: var(--signal-think); }
+    .lyr-confirm .st-label { color: var(--voice-500); font-size: 12px; font-weight: 600; }
     .lyr-done  .st-label { color: var(--signal-done); }
     .lyr-done.copy-err .st-label { color: var(--signal-error); }
     .lyr-err   .st-label { color: var(--signal-error); }
+
+    .mode-pill {
+      flex: 0 0 auto;
+      padding: 2px 7px;
+      border-radius: var(--radius-pill, 999px);
+      background: var(--voice-200);
+      color: var(--voice-500);
+      border: 1px solid var(--glass-edge);
+      font-weight: 600;
+      margin-right: 4px;
+    }
+    .mode-pill[hidden] { display: none; }
 
     /* 認識中：畳んだ線の上を 3 点が流れる（フォールバック中も止めない） */
     .thinkline {
@@ -380,6 +401,116 @@
       word-break: break-word;
     }
 
+    /* 翻訳確認パネル（日本語＋英語ボックス各約56px、注記最大2行、固定高さボタン行） */
+    .confirm-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 0 0 auto;
+      max-height: 0;
+      opacity: 0;
+      overflow: hidden;
+      margin-top: 0;
+      transition:
+        max-height var(--dur-reveal, 320ms) var(--ease-morph, ease) 60ms,
+        opacity var(--dur-reveal, 320ms) var(--ease-morph, ease) 60ms,
+        margin-top var(--dur-reveal, 320ms) var(--ease-morph, ease) 60ms;
+    }
+    .shell[data-state="confirm"] .confirm-panel {
+      flex: 1 1 auto;
+      min-height: 0;
+      max-height: 164px;
+      opacity: 1;
+      margin-top: 6px;
+    }
+    .confirm-boxes {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .confirm-box {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 0;
+      min-height: 44px;
+      padding: 4px 8px;
+      border-radius: var(--radius-sm, 10px);
+      background: var(--glass-200);
+      border: 1px solid var(--glass-edge);
+    }
+    .confirm-box[hidden] { display: none; }
+    .confirm-box-label {
+      font-size: 10px;
+      line-height: 12px;
+      font-weight: 600;
+      color: var(--ink-45);
+      flex: 0 0 auto;
+      margin-bottom: 2px;
+    }
+    .confirm-box-body {
+      margin: 0;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      font-size: 13px;
+      line-height: 17px;
+      color: var(--ink-100);
+      user-select: text;
+      word-break: break-word;
+    }
+    .diff-mark {
+      background: var(--voice-200);
+      color: var(--ink-100);
+      border-radius: 3px;
+      padding: 0 2px;
+    }
+    .confirm-note {
+      flex: 0 0 auto;
+      font-size: 11px;
+      line-height: 14px;
+      max-height: 28px;
+      color: var(--signal-think);
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      word-break: break-word;
+    }
+    .confirm-note[hidden] { display: none; }
+    .confirm-actions {
+      flex: 0 0 26px;
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+    .confirm-btn {
+      height: 24px;
+      padding: 0 10px;
+      border-radius: var(--radius-xs, 6px);
+      border: 1px solid var(--glass-edge);
+      background: var(--glass-200);
+      color: var(--ink-100);
+      font-family: var(--font-ui);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background var(--dur-instant, 90ms) var(--ease-swap), transform 60ms var(--ease-swap);
+    }
+    .confirm-btn:hover { background: var(--glass-300); }
+    .confirm-btn:active { transform: scale(.97); }
+    .confirm-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+    .confirm-btn.primary {
+      background: var(--voice-500);
+      color: var(--on-voice);
+      border-color: transparent;
+    }
+    .confirm-btn.primary:hover { filter: brightness(1.06); background: var(--voice-500); }
+    .confirm-btn[hidden] { display: none; }
+
     /* prefers-reduced-motion: 形状 420ms→120ms、呼吸・シマー停止、opacityフェードは残す */
     @media (prefers-reduced-motion: reduce) {
       .shell {
@@ -439,11 +570,15 @@
           <div class="lyr lyr-hint on" id="hintLayer">
             <span class="kbd hotkey">Ctrl</span><span class="plus">+</span><span class="kbd hotkey">Alt</span><span class="plus">+</span><span class="kbd hotkey">Space</span>
           </div>
-          <div class="lyr lyr-wave"><div class="wave silent" id="wave"></div></div>
+          <div class="lyr lyr-wave">
+            <span class="mode-pill caption" id="recordingModePill" hidden>翻訳</span>
+            <div class="wave silent" id="wave"></div>
+          </div>
           <div class="lyr lyr-think">
             <span class="thinkline" aria-hidden="true"><i></i><i></i><i></i></span>
             <span class="st-label label" id="thinkLabel">認識中</span>
           </div>
+          <div class="lyr lyr-confirm"><span class="st-label" id="confirmLabel">翻訳を確認してください（Enterで送信 / Escでキャンセル）</span></div>
           <div class="lyr lyr-done" id="doneLayer"><span class="st-label title" id="doneLabel">コピーしました</span></div>
           <div class="lyr lyr-err"><span class="st-label label" id="errLabel">音声が検出できませんでした</span></div>
         </div>
@@ -459,6 +594,24 @@
 
       <div class="reveal">
         <p class="result-text result" id="resultText"></p>
+      </div>
+
+      <div class="confirm-panel" id="confirmPanel">
+        <div class="confirm-boxes">
+          <div class="confirm-box" id="confirmJaBox">
+            <div class="confirm-box-label">日本語（整形後）</div>
+            <p class="confirm-box-body" id="confirmJaBody"></p>
+          </div>
+          <div class="confirm-box" id="confirmEnBox">
+            <div class="confirm-box-label">English（翻訳）</div>
+            <p class="confirm-box-body" id="confirmEnBody"></p>
+          </div>
+        </div>
+        <div class="confirm-note" id="confirmNote" hidden></div>
+        <div class="confirm-actions">
+          <button class="confirm-btn" id="btnConfirmJa" type="button">日本語で送信</button>
+          <button class="confirm-btn primary" id="btnConfirmPrimary" type="button">英語で送信</button>
+        </div>
       </div>
     </div>
   </div>
@@ -478,6 +631,14 @@
     var doneLabel = document.getElementById('doneLabel');
     var errLabel = document.getElementById('errLabel');
     var resultEl = document.getElementById('resultText');
+    var recordingModePill = document.getElementById('recordingModePill');
+    var confirmLabel = document.getElementById('confirmLabel');
+    var confirmJaBody = document.getElementById('confirmJaBody');
+    var confirmEnBox = document.getElementById('confirmEnBox');
+    var confirmEnBody = document.getElementById('confirmEnBody');
+    var confirmNoteEl = document.getElementById('confirmNote');
+    var btnConfirmPrimary = document.getElementById('btnConfirmPrimary');
+    var btnConfirmJa = document.getElementById('btnConfirmJa');
     var btnSettings = document.getElementById('btnSettings');
     var btnHide = document.getElementById('btnHide');
     var btnRetry = document.getElementById('btnRetry');
@@ -497,14 +658,16 @@
     }
 
     var MAP = {
-      idle:         { glyph: 'gl-mic',   layer: 'lyr-hint',  tails: [] },
-      recording:    { glyph: 'gl-dot',   layer: 'lyr-wave',  tails: ['tl-timer'] },
-      transcribing: { glyph: 'gl-dot',   layer: 'lyr-think', tails: ['tl-badge'] },
-      commit:       { glyph: 'gl-check', layer: 'lyr-done',  tails: ['tl-count'] },
-      error:        { glyph: 'gl-warn',  layer: 'lyr-err',   tails: ['tl-retry'] }
+      idle:         { glyph: 'gl-mic',   layer: 'lyr-hint',    tails: [] },
+      recording:    { glyph: 'gl-dot',   layer: 'lyr-wave',    tails: ['tl-timer'] },
+      transcribing: { glyph: 'gl-dot',   layer: 'lyr-think',   tails: ['tl-badge'] },
+      confirm:      { glyph: 'gl-dot',   layer: 'lyr-confirm', tails: ['tl-badge'] },
+      commit:       { glyph: 'gl-check', layer: 'lyr-done',    tails: ['tl-count'] },
+      error:        { glyph: 'gl-warn',  layer: 'lyr-err',     tails: ['tl-retry'] }
     };
 
     var currentState = 'idle';
+    var lastAppliedSeq = 0;
     var isVisible = false;
     var isLeaving = false;
     var rafId = null;
@@ -632,7 +795,75 @@
       rafId = requestAnimationFrame(loop);
     }
 
+    function clearConfirmDom() {
+      confirmJaBody.textContent = '';
+      confirmEnBody.textContent = '';
+      confirmNoteEl.textContent = '';
+      confirmNoteEl.hidden = true;
+      confirmEnBox.hidden = false;
+      btnConfirmJa.hidden = true;
+    }
+
+    function renderConfirmContent(msg) {
+      confirmLabel.textContent = (msg && msg.status)
+        ? msg.status
+        : '翻訳を確認してください（Enterで送信 / Escでキャンセル）';
+
+      // 本文は textContent / DOM ノードでのみ構築し、HTML として解釈させない
+      confirmJaBody.textContent = '';
+      var segments = msg && Array.isArray(msg.sourceSegments) ? msg.sourceSegments : null;
+      if (segments && segments.length > 0) {
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < segments.length; i++) {
+          var seg = segments[i];
+          var segText = (seg && typeof seg.text === 'string') ? seg.text : '';
+          if (!segText) continue;
+          if (seg.changed) {
+            var mark = document.createElement('mark');
+            mark.className = 'diff-mark';
+            mark.textContent = segText;
+            frag.appendChild(mark);
+          } else {
+            frag.appendChild(document.createTextNode(segText));
+          }
+        }
+        confirmJaBody.appendChild(frag);
+      } else {
+        confirmJaBody.textContent = (msg && typeof msg.sourceText === 'string') ? msg.sourceText : '';
+      }
+
+      var hasTranslation = !!(msg && typeof msg.translationText === 'string' && msg.translationText.length > 0);
+      if (hasTranslation) {
+        confirmEnBox.hidden = false;
+        confirmEnBody.textContent = msg.translationText;
+        btnConfirmPrimary.textContent = '英語で送信';
+        btnConfirmJa.hidden = false;
+      } else {
+        confirmEnBox.hidden = true;
+        confirmEnBody.textContent = '';
+        btnConfirmPrimary.textContent = '日本語で送信';
+        btnConfirmJa.hidden = true;
+      }
+
+      var noteText = (msg && typeof msg.translationNote === 'string') ? msg.translationNote.trim() : '';
+      if (noteText.length > 0) {
+        confirmNoteEl.textContent = noteText;
+        confirmNoteEl.hidden = false;
+      } else {
+        confirmNoteEl.textContent = '';
+        confirmNoteEl.hidden = true;
+      }
+
+      confirmJaBody.scrollTop = 0;
+      confirmEnBody.scrollTop = 0;
+    }
+
     function applyState(nextState, msg) {
+      if (msg && typeof msg.seq === 'number' && msg.seq > 0) {
+        if (msg.seq < lastAppliedSeq) return;
+        lastAppliedSeq = msg.seq;
+      }
+
       var normalized = (nextState || 'idle').toLowerCase();
       if (!MAP[normalized]) normalized = 'idle';
 
@@ -657,7 +888,12 @@
         el.classList.toggle('on', tails.some(function (c) { return el.classList.contains(c); }));
       });
 
+      if (normalized !== 'confirm') {
+        clearConfirmDom();
+      }
+
       if (normalized === 'recording') {
+        recordingModePill.hidden = !(msg && msg.isTranslationMode);
         maxSeconds = (msg && msg.maxSeconds) || 30;
         var elapsedMs = (msg && typeof msg.elapsedMs === 'number') ? msg.elapsedMs : 0;
         if (prevState !== 'recording') {
@@ -674,16 +910,21 @@
         }
         startLoopIfNeeded();
       } else {
+        recordingModePill.hidden = true;
         stopLoop();
         if (normalized === 'transcribing') {
           wave.classList.add('collapsing');
           hist = new Array(BARS).fill(0);
           drawWave();
           if (msg && msg.status) {
-            thinkLabel.textContent = msg.status.indexOf('整え') >= 0 ? '整文中' : '認識中';
+            if (msg.status.indexOf('翻訳してい') >= 0) thinkLabel.textContent = '翻訳中';
+            else if (msg.status.indexOf('整え') >= 0) thinkLabel.textContent = '整文中';
+            else thinkLabel.textContent = '認識中';
           } else {
             thinkLabel.textContent = '認識中';
           }
+        } else if (normalized === 'confirm') {
+          renderConfirmContent(msg);
         } else if (normalized === 'commit') {
           doneLayer.classList.toggle('copy-err', showRecopy);
           doneLabel.textContent = (msg && msg.status) ? msg.status : 'コピーしました';
@@ -760,6 +1001,7 @@
       if (isReducedMotion()) waitMs = Math.min(waitMs, 150);
       leaveTimer = setTimeout(function () {
         leaveTimer = null;
+        clearConfirmDom();
         shell.classList.remove('leaving');
         shell.classList.add('hidden');
         isLeaving = false;
@@ -810,7 +1052,7 @@
 
     // 操作イベント（非アクティブウィンドウのためフォーカスは奪われない）
     shell.addEventListener('click', function (e) {
-      if (e.target.closest('button') || e.target.closest('.result-text')) return;
+      if (e.target.closest('button') || e.target.closest('.result-text') || e.target.closest('.confirm-panel')) return;
       if (currentState === 'idle' || currentState === 'recording') {
         postHost('toggle');
       }
@@ -819,6 +1061,8 @@
     btnHide.addEventListener('click', function (e) { e.stopPropagation(); postHost('hide'); });
     btnRetry.addEventListener('click', function (e) { e.stopPropagation(); postHost('toggle'); });
     btnRecopy.addEventListener('click', function (e) { e.stopPropagation(); postHost('retryCopy'); });
+    btnConfirmPrimary.addEventListener('click', function (e) { e.stopPropagation(); postHost('confirm'); });
+    btnConfirmJa.addEventListener('click', function (e) { e.stopPropagation(); postHost('confirmJapanese'); });
 
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') postHost('cancel');

@@ -169,7 +169,7 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
                 timeoutCts.Token).ConfigureAwait(false);
 
             if (!response.IsSuccess)
-                return new LlmRefineOutcome(original, false, $"LLM HTTP {response.StatusCode}");
+                return new LlmRefineOutcome(original, false, $"HTTP {response.StatusCode}");
 
             _budgetGuard.RecordLlmCall(resolved.Value.Provider, resolved.Value.ModelName, response.PromptTokens, response.CompletionTokens);
 
@@ -186,11 +186,19 @@ public sealed class LlmRefineTextProcessor : ITranscriptProcessor
         }
         catch (OperationCanceledException)
         {
-            return new LlmRefineOutcome(original, false, $"LLMタイムアウト ({timeout.TotalMilliseconds:F0}ms)");
+            return new LlmRefineOutcome(original, false, "タイムアウト");
         }
-        catch (Exception ex)
+        catch (TimeoutException)
         {
-            return new LlmRefineOutcome(original, false, $"LLMエラー: {ex.Message}");
+            return new LlmRefineOutcome(original, false, "タイムアウト");
+        }
+        catch (HttpRequestException)
+        {
+            return new LlmRefineOutcome(original, false, "ネットワークエラー");
+        }
+        catch (Exception)
+        {
+            return new LlmRefineOutcome(original, false, "処理エラー");
         }
     }
 

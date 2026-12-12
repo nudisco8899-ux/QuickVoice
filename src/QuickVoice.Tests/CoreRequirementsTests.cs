@@ -716,9 +716,19 @@ public sealed class CoreRequirementsTests
         var shortOk = TranslationTextProcessor.ValidateTranslation("はい", "Yes, I understand.");
         Assert.True(shortOk.Accepted);
 
-        // メタ前置きは棄却
+        // メタ前置き（文頭ラベルのみ棄却）
         var meta = TranslationTextProcessor.ValidateTranslation("明日確認します", "Translation: I will check tomorrow.");
         Assert.False(meta.Accepted);
+
+        // 謝罪・拒否表現および本文中のラベル文字は通過（P2-1）
+        var apology = TranslationTextProcessor.ValidateTranslation("申し訳ありません", "I'm sorry.");
+        Assert.True(apology.Accepted);
+        var cannot = TranslationTextProcessor.ValidateTranslation("翻訳できません", "I cannot translate it.");
+        Assert.True(cannot.Accepted);
+        var midLabel = TranslationTextProcessor.ValidateTranslation("画面のラベルにEnglish:を入れてください", "Please put English: on the screen label.");
+        Assert.True(midLabel.Accepted);
+        var midTransLabel = TranslationTextProcessor.ValidateTranslation("Translation:という見出しを追加する", "Add a heading called Translation: here.");
+        Assert.True(midTransLabel.Accepted);
 
         // 日本語が残った訳文は警告つきで通過、元文と同一は棄却
         var jaRemain = TranslationTextProcessor.ValidateTranslation("明日確認します", "I will check 明日.");
@@ -803,7 +813,7 @@ public sealed class CoreRequirementsTests
             Assert.Equal(1, handler.CallCount);
             budget.MonthlyBudgetJpy = 500;
 
-            // HTTP 500 は元文フォールバック
+            // HTTP 500 は元文フォールバック + 分類理由 "HTTP 500"
             var errHandler = new StubHttpMessageHandler((_, _) =>
                 Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)));
             using var errHttp = new HttpClient(errHandler);
@@ -814,8 +824,31 @@ public sealed class CoreRequirementsTests
             var errOut = await errTranslator.ProcessWithOutcomeAsync("確認お願いします", CancellationToken.None);
             Assert.False(errOut.Translated);
             Assert.Equal("確認お願いします", errOut.FinalText);
+            Assert.Equal("HTTP 500", errOut.SkipOrRejectReason);
 
-            // タイムアウトは元文フォールバック、呼び出し元キャンセルは伝播
+            // ネットワーク例外は "ネットワークエラー"、汎用例外は生メッセージを露出せず "処理エラー" (P3-1)
+            var netHandler = new StubHttpMessageHandler((_, _) =>
+                throw new HttpRequestException("raw socket detail should not leak"));
+            using var netHttp = new HttpClient(netHandler);
+            var netTranslator = new TranslationTextProcessor(budget, _ => secretKey, netHttp) { CloudConsentGranted = true };
+            var netOut = await netTranslator.ProcessWithOutcomeAsync("確認お願いします", CancellationToken.None);
+            Assert.False(netOut.Translated);
+            Assert.Equal("ネットワークエラー", netOut.SkipOrRejectReason);
+
+            var genHandler = new StubHttpMessageHandler((_, _) =>
+                throw new InvalidOperationException("internal secret trace"));
+            using var genHttp = new HttpClient(genHandler);
+            var genTranslator = new TranslationTextProcessor(budget, _ => secretKey, genHttp) { CloudConsentGranted = true };
+            var genOut = await genTranslator.ProcessWithOutcomeAsync("確認お願いします", CancellationToken.None);
+            Assert.False(genOut.Translated);
+            Assert.Equal("処理エラー", genOut.SkipOrRejectReason);
+
+            var genRefiner = new LlmRefineTextProcessor(budget, _ => secretKey, genHttp) { Enabled = true, CloudConsentGranted = true };
+            var genRefineOut = await genRefiner.RefineWithOutcomeAsync("会議の飼料を確認します", CancellationToken.None);
+            Assert.False(genRefineOut.Refined);
+            Assert.Equal("処理エラー", genRefineOut.SkipOrRejectReason);
+
+            // タイムアウトは元文フォールバック + "タイムアウト"、呼び出し元キャンセルは伝播
             var slowHandler = new StubHttpMessageHandler(async (_, ct) =>
             {
                 await Task.Delay(5000, ct);
@@ -830,6 +863,7 @@ public sealed class CoreRequirementsTests
             var timeoutOut = await slowTranslator.ProcessWithOutcomeAsync("確認お願いします", CancellationToken.None);
             Assert.False(timeoutOut.Translated);
             Assert.Equal("確認お願いします", timeoutOut.FinalText);
+            Assert.Equal("タイムアウト", timeoutOut.SkipOrRejectReason);
 
             using var cts = new CancellationTokenSource();
             var cancelTask = slowTranslator.ProcessWithOutcomeAsync("確認お願いします", cts.Token);
@@ -993,6 +1027,13 @@ public sealed class CoreRequirementsTests
         Assert.DoesNotContain("AI", missing);
         Assert.DoesNotContain("v2", missing);
         Assert.Equal(missing.Count, missing.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+        // 用語警告の表示件数上限（5件＋他N件）(P3-2)
+        Assert.Null(TranslationTextProcessor.FormatMissingTermsWarning(Array.Empty<string>()));
+        string? five = TranslationTextProcessor.FormatMissingTermsWarning(new[] { "T1", "T2", "T3", "T4", "T5" });
+        Assert.Equal("訳文に含まれていない用語があります: T1, T2, T3, T4, T5", five);
+        string? seven = TranslationTextProcessor.FormatMissingTermsWarning(new[] { "T1", "T2", "T3", "T4", "T5", "T6", "T7" });
+        Assert.Equal("訳文に含まれていない用語があります: T1, T2, T3, T4, T5 他2件", seven);
     }
 
     [Fact]

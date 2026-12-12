@@ -164,6 +164,11 @@ public sealed class VoiceOverlayForm : Form
             }
             if (id == HotkeyConfirmEnterId)
             {
+                if (_controller.State != AppState.Confirming)
+                {
+                    UnregisterEnterHotkey();
+                    return;
+                }
                 _ = _controller.ConfirmPendingTranslationAsync(useJapanese: false);
                 return;
             }

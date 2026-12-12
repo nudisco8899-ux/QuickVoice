@@ -587,8 +587,9 @@ public sealed class VoiceSessionController : IDisposable
                 translationText,
                 cfg.CorrectionDictionary,
                 cfg.UserDictionary);
-            if (missingTerms.Count > 0)
-                notes.Add($"訳文に含まれていない用語があります: {string.Join(", ", missingTerms)}");
+            string? missingWarning = TranslationTextProcessor.FormatMissingTermsWarning(missingTerms);
+            if (!string.IsNullOrEmpty(missingWarning))
+                notes.Add(missingWarning);
         }
         else
         {

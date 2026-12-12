@@ -60,10 +60,9 @@ public sealed class TranslationTextProcessor : ITranscriptProcessor
 
     private static readonly string[] MetaPrefixIndicators =
     {
-        "Translation:", "Translated:", "English:", "Here is the translation",
-        "Here's the translation", "The translation is", "I'm sorry", "I cannot",
-        "訳文:", "訳文：", "翻訳:", "翻訳：", "英訳:", "英訳：",
-        "承知しました", "以下の通り", "以下が翻訳", "申し訳ありません"
+        "Translation:", "Translated:", "English:",
+        "Here is the translation", "Here's the translation", "The translation is",
+        "訳文:", "訳文：", "翻訳:", "翻訳：", "英訳:", "英訳："
     };
 
     private readonly HttpClient _http;
@@ -161,7 +160,7 @@ public sealed class TranslationTextProcessor : ITranscriptProcessor
                 timeoutCts.Token).ConfigureAwait(false);
 
             if (!response.IsSuccess)
-                return RecordLast(new TranslationOutcome(original, false, $"翻訳 HTTP {response.StatusCode}"));
+                return RecordLast(new TranslationOutcome(original, false, $"HTTP {response.StatusCode}"));
 
             _budgetGuard.RecordTranslationCall(
                 resolved.Value.Provider,
@@ -186,11 +185,19 @@ public sealed class TranslationTextProcessor : ITranscriptProcessor
         }
         catch (OperationCanceledException)
         {
-            return RecordLast(new TranslationOutcome(original, false, $"翻訳タイムアウト ({timeout.TotalMilliseconds:F0}ms)"));
+            return RecordLast(new TranslationOutcome(original, false, "タイムアウト"));
         }
-        catch (Exception ex)
+        catch (TimeoutException)
         {
-            return RecordLast(new TranslationOutcome(original, false, $"翻訳エラー: {ex.Message}"));
+            return RecordLast(new TranslationOutcome(original, false, "タイムアウト"));
+        }
+        catch (HttpRequestException)
+        {
+            return RecordLast(new TranslationOutcome(original, false, "ネットワークエラー"));
+        }
+        catch (Exception)
+        {
+            return RecordLast(new TranslationOutcome(original, false, "処理エラー"));
         }
     }
 
@@ -281,8 +288,8 @@ public sealed class TranslationTextProcessor : ITranscriptProcessor
 
         foreach (string indicator in MetaPrefixIndicators)
         {
-            if (candidate.Contains(indicator, StringComparison.OrdinalIgnoreCase)
-                && !original.Contains(indicator, StringComparison.OrdinalIgnoreCase))
+            if (candidate.StartsWith(indicator, StringComparison.OrdinalIgnoreCase)
+                && !original.StartsWith(indicator, StringComparison.OrdinalIgnoreCase))
             {
                 return new TranslationValidationResult(false, original, "AI説明文が混入しました");
             }
@@ -406,6 +413,19 @@ public sealed class TranslationTextProcessor : ITranscriptProcessor
         }
 
         return missing;
+    }
+
+    public static string? FormatMissingTermsWarning(IReadOnlyList<string>? missingTerms, int maxDisplay = 5)
+    {
+        if (missingTerms == null || missingTerms.Count == 0)
+            return null;
+
+        int limit = Math.Max(1, maxDisplay);
+        if (missingTerms.Count <= limit)
+            return $"訳文に含まれていない用語があります: {string.Join(", ", missingTerms)}";
+
+        int remaining = missingTerms.Count - limit;
+        return $"訳文に含まれていない用語があります: {string.Join(", ", missingTerms.Take(limit))} 他{remaining}件";
     }
 
     public static bool ContainsJapanese(string? text)

@@ -574,7 +574,8 @@ public sealed class VoiceOverlayForm : Form
                     _controller.ToggleRecording(_controller.CapturedForegroundHwnd);
                     break;
                 case "cancel":
-                    HandleEscCancel();
+                    _controller.InvalidateCurrentSession("キャンセルしました", killWorkerIfTranscribing: true);
+                    HideOverlayOnly();
                     break;
                 case "hide":
                     HideOverlayAndInvalidate("非表示化しました");
@@ -968,7 +969,7 @@ public sealed class VoiceOverlayForm : Form
         sb.AppendLine($"ReSuspendedOnHide={reSuspended} (CoreIsSuspended={_webView.CoreWebView2?.IsSuspended})");
 
         // 自動ペースト・LLM整文・開始音安全性検証
-        bool noTargetPaste = await AutoPasteSender.TryPasteToWindowAsync(IntPtr.Zero, Handle);
+        bool noTargetPaste = (await AutoPasteSender.TryPasteToWindowAsync(IntPtr.Zero, Handle)).Pasted;
         sb.AppendLine($"AutoPasteDefaultOn={_controller.Settings.AutoPasteAfterCopy}");
         sb.AppendLine($"AutoPasteInputStructSize={AutoPasteSender.InputStructSize}");
         sb.AppendLine($"AutoPasteNoTargetSafe={!noTargetPaste}");
@@ -998,8 +999,13 @@ public sealed class VoiceOverlayForm : Form
         var (copied, err, clipSeq) = await ClipboardWriter.TrySetTextWithRetryAsync(text, excludeFromHistoryAndCloud: false);
         sb.AppendLine($"Copied={copied} (Err={err ?? "none"})");
 
-        bool pasted = await AutoPasteSender.TryPasteToWindowAsync(targetHwnd, Handle, expectedClipboardSequence: clipSeq, maxForegroundWaitMs: 300);
-        sb.AppendLine($"Pasted={pasted}");
+        var pasteRes = await AutoPasteSender.TryPasteToWindowAsync(
+            targetHwnd,
+            Handle,
+            expectedClipboardSequence: clipSeq,
+            expectedClipboardText: text,
+            maxForegroundWaitMs: 300);
+        sb.AppendLine($"Pasted={pasteRes.Pasted} (Reason={pasteRes.Reason})");
         HideOverlayOnly();
         await Task.Delay(350);
         sb.AppendLine($"OverlayVisibleAfterHide={base.Visible}");

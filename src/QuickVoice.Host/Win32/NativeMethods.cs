@@ -72,6 +72,9 @@ internal static class NativeMethods
     public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
 
     [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr GetClipboardData(uint uFormat);
+
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern bool CloseClipboard();
 
     [DllImport("user32.dll")]

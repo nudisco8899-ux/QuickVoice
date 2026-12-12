@@ -4,12 +4,37 @@ using System.Text;
 
 namespace QuickVoice.Host.Win32;
 
+public enum PasteFailureReason
+{
+    None,
+    Cancelled,
+    InvalidTarget,
+    ForegroundFailed,
+    ClipboardChanged,
+    SendInputFailed
+}
+
+public readonly record struct PasteResult(bool Pasted, PasteFailureReason Reason, string? DisplayReason)
+{
+    public static PasteResult Ok() => new(true, PasteFailureReason.None, null);
+    public static PasteResult Fail(PasteFailureReason reason) => new(false, reason, FormatReason(reason));
+
+    public static string? FormatReason(PasteFailureReason reason) => reason switch
+    {
+        PasteFailureReason.InvalidTarget => "貼り付け先を確認できませんでした",
+        PasteFailureReason.ForegroundFailed => "前面化できませんでした",
+        PasteFailureReason.ClipboardChanged => "クリップボードが変わりました",
+        PasteFailureReason.SendInputFailed => "貼り付け送信に失敗しました",
+        _ => null
+    };
+}
+
 /// <summary>
 /// クリップボードコピー後に、記録済みの元フォアグラウンドウィンドウへ Ctrl+V を安全に送信する。
 /// - オーバーレイが完全に非表示になるまで待機する。
 /// - 対象ウィンドウを SetForegroundWindow（必要時は AttachThreadInput を併用）で前面化し、
 ///   GetForegroundWindow が対象と一致するまで最大 300ms 待機する（Windows 11 ストア版メモ帳対応）。
-/// - 貼り付け先が存在しない・非表示・前面化失敗・送信失敗時は false を返し、
+/// - 貼り付け先が存在しない・非表示・前面化失敗・クリップボード変更・送信失敗時は理由付きで false を返し、
 ///   エラー扱いにせず「コピーのみ」で正常終了させる。
 /// </summary>
 public static class AutoPasteSender
@@ -55,22 +80,25 @@ public static class AutoPasteSender
         return true;
     }
 
-    public static async Task<bool> TryPasteToWindowAsync(
+    public static async Task<PasteResult> TryPasteToWindowAsync(
         IntPtr targetHwnd,
         IntPtr selfHwnd,
         uint? expectedClipboardSequence = null,
+        string? expectedClipboardText = null,
         int maxForegroundWaitMs = 300,
         bool waitUntilSelfHidden = false,
         CancellationToken ct = default)
     {
         try
         {
-            if (ct.IsCancellationRequested || !IsValidPasteTarget(targetHwnd, selfHwnd))
-                return false;
+            if (ct.IsCancellationRequested)
+                return PasteResult.Fail(PasteFailureReason.Cancelled);
 
-            if (expectedClipboardSequence.HasValue
-                && NativeMethods.GetClipboardSequenceNumber() != expectedClipboardSequence.Value)
-                return false;
+            if (!IsValidPasteTarget(targetHwnd, selfHwnd))
+                return PasteResult.Fail(PasteFailureReason.InvalidTarget);
+
+            if (!IsClipboardStillExpected(expectedClipboardSequence, expectedClipboardText))
+                return PasteResult.Fail(PasteFailureReason.ClipboardChanged);
 
             // 1. 明示要求時のみオーバーレイ非表示完了まで待機（WS_EX_NOACTIVATE オーバーレイは確定表示中もフォーカスを奪わない）
             if (waitUntilSelfHidden)
@@ -82,38 +110,84 @@ public static class AutoPasteSender
             // 3. 対象ウィンドウを確実に前面化（必要に応じて AttachThreadInput を併用）し、最大 300ms 一致待ち
             bool focused = await EnsureForegroundAsync(targetHwnd, maxForegroundWaitMs, ct).ConfigureAwait(false);
             if (!focused)
-                return false;
+            {
+                return !IsValidPasteTarget(targetHwnd, selfHwnd)
+                    ? PasteResult.Fail(PasteFailureReason.InvalidTarget)
+                    : PasteResult.Fail(PasteFailureReason.ForegroundFailed);
+            }
 
             // WinUI 3（Windows 11 ストア版メモ帳）のフォーカス・クリップボード受領安定化待ち
             await Task.Delay(35, ct).ConfigureAwait(false);
 
-            bool CanStillPaste()
+            PasteFailureReason CheckPreconditions()
             {
-                if (ct.IsCancellationRequested) return false;
-                if (!IsValidPasteTarget(targetHwnd, selfHwnd)) return false;
+                if (ct.IsCancellationRequested) return PasteFailureReason.Cancelled;
+                if (!IsValidPasteTarget(targetHwnd, selfHwnd)) return PasteFailureReason.InvalidTarget;
+                if (!IsClipboardStillExpected(expectedClipboardSequence, expectedClipboardText))
+                    return PasteFailureReason.ClipboardChanged;
                 IntPtr targetRoot = GetRootOrSelf(targetHwnd);
-                if (!IsTargetForeground(targetHwnd, targetRoot)) return false;
-                if (expectedClipboardSequence.HasValue
-                    && NativeMethods.GetClipboardSequenceNumber() != expectedClipboardSequence.Value)
-                    return false;
-                return true;
+                if (!IsTargetForeground(targetHwnd, targetRoot)) return PasteFailureReason.ForegroundFailed;
+                return PasteFailureReason.None;
             }
 
-            if (!CanStillPaste())
-                return false;
+            PasteFailureReason preCheck = CheckPreconditions();
+            if (preCheck == PasteFailureReason.ForegroundFailed)
+            {
+                // 前面不一致のみもう一度 EnsureForegroundAsync を試してから最終判定する
+                bool refocused = await EnsureForegroundAsync(targetHwnd, maxWaitMs: 300, ct).ConfigureAwait(false);
+                if (!refocused)
+                {
+                    return !IsValidPasteTarget(targetHwnd, selfHwnd)
+                        ? PasteResult.Fail(PasteFailureReason.InvalidTarget)
+                        : PasteResult.Fail(PasteFailureReason.ForegroundFailed);
+                }
 
-            // 4. スキャンコード付きで Ctrl+V を段階送信（送信直前にも対象・前面・クリップボードを再確認）
-            return await SendCtrlVReliableAsync(CanStillPaste, ct).ConfigureAwait(false);
+                preCheck = CheckPreconditions();
+            }
+
+            if (preCheck != PasteFailureReason.None)
+                return PasteResult.Fail(preCheck);
+
+            PasteFailureReason inFlightFailure = PasteFailureReason.None;
+            bool PreSendCheck()
+            {
+                inFlightFailure = CheckPreconditions();
+                return inFlightFailure == PasteFailureReason.None;
+            }
+
+            // 4. スキャンコード付きで Ctrl+V を段階送信（Ctrl 押下後の再確認で落ちても finally で Ctrl を必ず解放）
+            bool sent = await SendCtrlVReliableAsync(PreSendCheck, ct).ConfigureAwait(false);
+            if (sent)
+                return PasteResult.Ok();
+
+            return inFlightFailure != PasteFailureReason.None
+                ? PasteResult.Fail(inFlightFailure)
+                : PasteResult.Fail(PasteFailureReason.SendInputFailed);
         }
         catch (OperationCanceledException)
         {
-            return false;
+            return PasteResult.Fail(PasteFailureReason.Cancelled);
         }
         catch
         {
             // 失敗時はエラー扱いにせずコピーのみで終了
-            return false;
+            return PasteResult.Fail(PasteFailureReason.SendInputFailed);
         }
+    }
+
+    private static bool IsClipboardStillExpected(uint? expectedSeq, string? expectedText)
+    {
+        if (!expectedSeq.HasValue && expectedText == null)
+            return true;
+
+        if (expectedSeq.HasValue && NativeMethods.GetClipboardSequenceNumber() == expectedSeq.Value)
+            return true;
+
+        // シーケンス番号が他要因で進んでも、現在のテキストが自分が書いたものと一致していれば許可する
+        if (expectedText != null && ClipboardWriter.TryReadUnicodeText(out string? currentText))
+            return string.Equals(currentText, expectedText, StringComparison.Ordinal);
+
+        return false;
     }
 
     private static async Task WaitUntilWindowHiddenAsync(IntPtr selfHwnd, int maxWaitMs, CancellationToken ct)

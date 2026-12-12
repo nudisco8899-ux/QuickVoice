@@ -685,14 +685,22 @@ public sealed class VoiceSessionController : IDisposable
 
             if (autoPaste)
             {
-                bool pasted = await AutoPasteSender.TryPasteToWindowAsync(
+                PasteResult pasteResult = await AutoPasteSender.TryPasteToWindowAsync(
                     targetHwnd,
                     SelfWindowHwnd,
                     expectedClipboardSequence: result.clipSeq,
+                    expectedClipboardText: finalText,
                     ct: hideToken).ConfigureAwait(false);
-                if (pasted && !hideToken.IsCancellationRequested && _gate.ShouldAutoHide(hideGen))
+                if (!hideToken.IsCancellationRequested && _gate.ShouldAutoHide(hideGen))
                 {
-                    EmitState("貼り付けました", isError: false, showRetryCopy: false, copyText: finalText, uiStateOverride: "commit");
+                    if (pasteResult.Pasted)
+                    {
+                        EmitState("貼り付けました", isError: false, showRetryCopy: false, copyText: finalText, uiStateOverride: "commit");
+                    }
+                    else if (!string.IsNullOrEmpty(pasteResult.DisplayReason))
+                    {
+                        EmitState($"コピーしました（{pasteResult.DisplayReason}）", isError: false, showRetryCopy: false, copyText: finalText, uiStateOverride: "commit");
+                    }
                 }
             }
 
@@ -763,14 +771,22 @@ public sealed class VoiceSessionController : IDisposable
 
             if (autoPaste)
             {
-                bool pasted = await AutoPasteSender.TryPasteToWindowAsync(
+                PasteResult pasteResult = await AutoPasteSender.TryPasteToWindowAsync(
                     targetHwnd,
                     SelfWindowHwnd,
                     expectedClipboardSequence: result.clipSeq,
+                    expectedClipboardText: text,
                     ct: hideToken).ConfigureAwait(false);
-                if (pasted && !hideToken.IsCancellationRequested && _gate.ShouldAutoHide(hideGen))
+                if (!hideToken.IsCancellationRequested && _gate.ShouldAutoHide(hideGen))
                 {
-                    EmitState("貼り付けました", isError: false, showRetryCopy: false, copyText: text, uiStateOverride: "commit");
+                    if (pasteResult.Pasted)
+                    {
+                        EmitState("貼り付けました", isError: false, showRetryCopy: false, copyText: text, uiStateOverride: "commit");
+                    }
+                    else if (!string.IsNullOrEmpty(pasteResult.DisplayReason))
+                    {
+                        EmitState($"コピーしました（{pasteResult.DisplayReason}）", isError: false, showRetryCopy: false, copyText: text, uiStateOverride: "commit");
+                    }
                 }
             }
 

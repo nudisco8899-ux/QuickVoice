@@ -58,6 +58,7 @@ public static class ClipboardWriter
             return false;
         }
 
+        bool wrote = false;
         try
         {
             if (!NativeMethods.EmptyClipboard())
@@ -82,13 +83,61 @@ public static class ClipboardWriter
                 }
             }
 
-            sequenceNumber = NativeMethods.GetClipboardSequenceNumber();
+            wrote = true;
             return true;
         }
         finally
         {
             NativeMethods.CloseClipboard();
+            if (wrote)
+            {
+                // CloseClipboard 後の確定シーケンス番号を取得する
+                sequenceNumber = NativeMethods.GetClipboardSequenceNumber();
+            }
         }
+    }
+
+    /// <summary>
+    /// 現在のクリップボード上の CF_UNICODETEXT を安全に読み取る（シーケンス番号不一致時の内容一致確認用）。
+    /// </summary>
+    public static bool TryReadUnicodeText(out string? text, int maxAttempts = 3, int retryDelayMs = 5)
+    {
+        text = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            if (NativeMethods.OpenClipboard(IntPtr.Zero))
+            {
+                try
+                {
+                    IntPtr hData = NativeMethods.GetClipboardData(NativeMethods.CF_UNICODETEXT);
+                    if (hData == IntPtr.Zero)
+                        return false;
+
+                    IntPtr locked = NativeMethods.GlobalLock(hData);
+                    if (locked == IntPtr.Zero)
+                        return false;
+
+                    try
+                    {
+                        text = Marshal.PtrToStringUni(locked) ?? string.Empty;
+                        return true;
+                    }
+                    finally
+                    {
+                        NativeMethods.GlobalUnlock(hData);
+                    }
+                }
+                finally
+                {
+                    NativeMethods.CloseClipboard();
+                }
+            }
+
+            if (attempt < maxAttempts && retryDelayMs > 0)
+                Thread.Sleep(retryDelayMs);
+        }
+
+        return false;
     }
 
     private static bool SetUnicodeTextUnsafe(string text, out int lastError)

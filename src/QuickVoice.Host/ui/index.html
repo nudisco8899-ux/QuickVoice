@@ -509,6 +509,7 @@
       border-color: transparent;
     }
     .confirm-btn.primary:hover { filter: brightness(1.06); background: var(--voice-500); }
+    .confirm-btn.cancel-btn { margin-right: auto; }
     .confirm-btn[hidden] { display: none; }
 
     /* prefers-reduced-motion: 形状 420ms→120ms、呼吸・シマー停止、opacityフェードは残す */
@@ -609,6 +610,7 @@
         </div>
         <div class="confirm-note" id="confirmNote" hidden></div>
         <div class="confirm-actions">
+          <button class="confirm-btn cancel-btn" id="btnConfirmCancel" type="button">キャンセル</button>
           <button class="confirm-btn" id="btnConfirmJa" type="button">日本語で送信</button>
           <button class="confirm-btn primary" id="btnConfirmPrimary" type="button">英語で送信</button>
         </div>
@@ -637,6 +639,7 @@
     var confirmEnBox = document.getElementById('confirmEnBox');
     var confirmEnBody = document.getElementById('confirmEnBody');
     var confirmNoteEl = document.getElementById('confirmNote');
+    var btnConfirmCancel = document.getElementById('btnConfirmCancel');
     var btnConfirmPrimary = document.getElementById('btnConfirmPrimary');
     var btnConfirmJa = document.getElementById('btnConfirmJa');
     var btnSettings = document.getElementById('btnSettings');
@@ -1061,6 +1064,7 @@
     btnHide.addEventListener('click', function (e) { e.stopPropagation(); postHost('hide'); });
     btnRetry.addEventListener('click', function (e) { e.stopPropagation(); postHost('toggle'); });
     btnRecopy.addEventListener('click', function (e) { e.stopPropagation(); postHost('retryCopy'); });
+    btnConfirmCancel.addEventListener('click', function (e) { e.stopPropagation(); postHost('cancel'); });
     btnConfirmPrimary.addEventListener('click', function (e) { e.stopPropagation(); postHost('confirm'); });
     btnConfirmJa.addEventListener('click', function (e) { e.stopPropagation(); postHost('confirmJapanese'); });
 

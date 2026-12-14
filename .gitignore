@@ -21,3 +21,9 @@ secrets*.json
 *.suo
 Thumbs.db
 .DS_Store
+
+# Local prompts, drafts, and review notes
+antigravity-*.md
+readme-story-draft.md
+release-notes-*.md
+docs/QuickVoice-review-*.md

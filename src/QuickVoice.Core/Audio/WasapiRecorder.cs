@@ -31,14 +31,19 @@ public sealed class WasapiRecorder : IDisposable
     private volatile bool _reachedMaxDuration;
 
     public int MaxDurationSeconds { get; set; } = 30;
+    public string InputDeviceId { get; set; } = string.Empty;
+    public string InputDeviceName { get; set; } = string.Empty;
     public bool IsRecording => _isRecording;
 
     public event Action<double>? LevelChanged;
     public event Action? MaxDurationReached;
     public event Action<string>? CaptureError;
+    public event Action<string>? DeviceFallback;
 
     public void Start()
     {
+        string? fallbackNoticeName = null;
+
         lock (_sync)
         {
             if (_isRecording) return;
@@ -48,15 +53,38 @@ public sealed class WasapiRecorder : IDisposable
 
             try
             {
+                string preferredId = InputDeviceId ?? string.Empty;
+                string preferredName = InputDeviceName ?? string.Empty;
+                var activeDevices = AudioInputDevices.ListActive();
+                var resolution = AudioInputDevices.Resolve(activeDevices, preferredId, preferredName);
+                bool fellBack = resolution.FellBackToDefault;
+
                 using var enumerator = new MMDeviceEnumerator();
-                MMDevice device;
-                try
+                MMDevice? device = null;
+                if (!string.IsNullOrEmpty(resolution.DeviceId))
                 {
-                    device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+                    try
+                    {
+                        var candidate = enumerator.GetDevice(resolution.DeviceId);
+                        if (candidate.State == DeviceState.Active)
+                        {
+                            device = candidate;
+                        }
+                        else
+                        {
+                            candidate.Dispose();
+                            fellBack = true;
+                        }
+                    }
+                    catch
+                    {
+                        fellBack = true;
+                    }
                 }
-                catch
+
+                if (device == null)
                 {
-                    device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console);
+                    device = GetDefaultCaptureDevice(enumerator);
                 }
 
                 var capture = new WasapiCapture(device, useEventSync: true, audioBufferMillisecondsLength: 40);
@@ -73,6 +101,11 @@ public sealed class WasapiRecorder : IDisposable
                 _isRecording = true;
 
                 capture.StartRecording();
+
+                if (fellBack)
+                {
+                    fallbackNoticeName = !string.IsNullOrWhiteSpace(preferredName) ? preferredName : preferredId;
+                }
 
                 int capMs = Math.Clamp(MaxDurationSeconds, 1, 30) * 1000;
                 _maxDurationTimer = new System.Threading.Timer(_ =>
@@ -107,6 +140,23 @@ public sealed class WasapiRecorder : IDisposable
                 CleanupCaptureUnsafe();
                 throw;
             }
+        }
+
+        if (fallbackNoticeName != null)
+        {
+            DeviceFallback?.Invoke(fallbackNoticeName);
+        }
+    }
+
+    private static MMDevice GetDefaultCaptureDevice(MMDeviceEnumerator enumerator)
+    {
+        try
+        {
+            return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+        }
+        catch
+        {
+            return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console);
         }
     }
 

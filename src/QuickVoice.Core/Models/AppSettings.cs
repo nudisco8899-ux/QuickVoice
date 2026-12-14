@@ -79,6 +79,12 @@ public sealed class AppSettings
     public uint HotkeyModifiers { get; set; } = 2 | 1;
     public uint HotkeyVirtualKey { get; set; } = 0x20; // VK_SPACE
 
+    // 録音入力デバイス
+    /// <summary>録音に使う入力デバイスの MMDevice.ID。空文字なら Windows の既定（現行挙動）。</summary>
+    public string InputDeviceId { get; set; } = string.Empty;
+    /// <summary>選択時のデバイス表示名。ID が見つからないときの名前一致フォールバックと、未接続表示に使う。</summary>
+    public string InputDeviceName { get; set; } = string.Empty;
+
     // UI・フィードバック・プライバシー・自動ペースト
     public bool AutoPasteAfterCopy { get; set; } = true;
     public int OverlayOpacityPercent { get; set; } = 90; // tokens.css --glass-default (60〜100)

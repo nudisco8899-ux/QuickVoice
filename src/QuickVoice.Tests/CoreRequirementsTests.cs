@@ -1250,4 +1250,85 @@ public sealed class CoreRequirementsTests
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
+
+    [Fact]
+    public void AudioInputDevices_Resolve_CoversAllFourBranchesAndDuplicateName()
+    {
+        var active = new[]
+        {
+            new AudioInputDeviceInfo("{0.0.1.00000000}.{id-1}", "内蔵マイク"),
+            new AudioInputDeviceInfo("{0.0.1.00000000}.{id-2}", "USB Headset Mic"),
+            new AudioInputDeviceInfo("{0.0.1.00000000}.{id-3}", "USB Audio Device"),
+            new AudioInputDeviceInfo("{0.0.1.00000000}.{id-4}", "USB Audio Device"),
+        };
+
+        // 1. 空 ID → 既定（フォールバックなし）
+        var emptyId = AudioInputDevices.Resolve(active, "", "内蔵マイク");
+        Assert.Null(emptyId.DeviceId);
+        Assert.False(emptyId.FellBackToDefault);
+
+        var nullId = AudioInputDevices.Resolve(active, null, null);
+        Assert.Null(nullId.DeviceId);
+        Assert.False(nullId.FellBackToDefault);
+
+        // 2. ID 一致 → その ID を使用（フォールバックなし）
+        var idMatch = AudioInputDevices.Resolve(active, "{0.0.1.00000000}.{id-2}", "古い表示名");
+        Assert.Equal("{0.0.1.00000000}.{id-2}", idMatch.DeviceId);
+        Assert.False(idMatch.FellBackToDefault);
+
+        // 3. ID 不一致だが FriendlyName 完全一致がちょうど1件 → 救済（フォールバックなし）
+        var nameRescue = AudioInputDevices.Resolve(active, "{0.0.1.00000000}.{old-usb-id}", "USB Headset Mic");
+        Assert.Equal("{0.0.1.00000000}.{id-2}", nameRescue.DeviceId);
+        Assert.False(nameRescue.FellBackToDefault);
+
+        // 3b. FriendlyName が重複（2件以上）している場合は救済しない → 既定へフォールバック
+        var duplicateName = AudioInputDevices.Resolve(active, "{0.0.1.00000000}.{old-dup-id}", "USB Audio Device");
+        Assert.Null(duplicateName.DeviceId);
+        Assert.True(duplicateName.FellBackToDefault);
+
+        // 3c. 部分一致は救済しない → 既定へフォールバック
+        var partialName = AudioInputDevices.Resolve(active, "{0.0.1.00000000}.{old-part-id}", "USB Headset");
+        Assert.Null(partialName.DeviceId);
+        Assert.True(partialName.FellBackToDefault);
+
+        // 4. どれも不一致 / アクティブ一覧が空 → 既定へフォールバック
+        var noMatch = AudioInputDevices.Resolve(active, "{0.0.1.00000000}.{missing}", "取り外したマイク");
+        Assert.Null(noMatch.DeviceId);
+        Assert.True(noMatch.FellBackToDefault);
+
+        var emptyActive = AudioInputDevices.Resolve(Array.Empty<AudioInputDeviceInfo>(), "{0.0.1.00000000}.{id-1}", "内蔵マイク");
+        Assert.Null(emptyActive.DeviceId);
+        Assert.True(emptyActive.FellBackToDefault);
+    }
+
+    [Fact]
+    public void LegacyAppSettingsJson_WithoutInputDeviceFields_DefaultsToEmptyStrings()
+    {
+        const string legacyJson = """
+        {
+          "PrivacyConsentCompleted": true,
+          "CloudConsentGranted": true,
+          "LocalOnlyMode": false,
+          "CloudProvider": "Gemini",
+          "Language": "ja"
+        }
+        """;
+
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(legacyJson);
+        Assert.NotNull(loaded);
+        Assert.Equal(string.Empty, loaded!.InputDeviceId);
+        Assert.Equal(string.Empty, loaded.InputDeviceName);
+
+        var defaults = new AppSettings();
+        Assert.Equal(string.Empty, defaults.InputDeviceId);
+        Assert.Equal(string.Empty, defaults.InputDeviceName);
+
+        loaded.InputDeviceId = "{0.0.1.00000000}.{mic-1}";
+        loaded.InputDeviceName = "USB Mic";
+        var cloned = loaded.Clone();
+        Assert.Equal("{0.0.1.00000000}.{mic-1}", cloned.InputDeviceId);
+        Assert.Equal("USB Mic", cloned.InputDeviceName);
+        cloned.InputDeviceId = string.Empty;
+        Assert.Equal("{0.0.1.00000000}.{mic-1}", loaded.InputDeviceId);
+    }
 }

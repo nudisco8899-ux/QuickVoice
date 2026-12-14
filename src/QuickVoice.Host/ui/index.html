@@ -69,6 +69,7 @@
 
     .shell[data-state="idle"]         { --w: 196px; --h: 44px;  --r: var(--radius-pill, 999px); cursor: pointer; }
     .shell[data-state="recording"]    { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); cursor: pointer; }
+    .shell[data-state="recording"].has-rec-notice { --h: 100px; }
     .shell[data-state="transcribing"] { --w: 448px; --h: 80px;  --r: var(--radius-lg, 26px); }
     .shell[data-state="commit"]       { --w: 448px; --h: 140px; --r: var(--radius-lg, 26px); }
     .shell[data-state="confirm"]      { --w: 464px; --h: 204px; --r: var(--radius-lg, 26px); padding: 10px 14px; }
@@ -83,6 +84,7 @@
       transform: translateY(12px) scale(.94);
     }
     .shell.hidden .row,
+    .shell.hidden .rec-notice,
     .shell.hidden .reveal,
     .shell.hidden .confirm-panel {
       opacity: 0;
@@ -100,11 +102,24 @@
         transform 220ms var(--ease-exit, cubic-bezier(.4,0,1,1));
     }
     .shell.leaving .row,
+    .shell.leaving .rec-notice,
     .shell.leaving .reveal,
     .shell.leaving .confirm-panel {
       opacity: 0;
       transition: opacity 100ms var(--ease-exit, cubic-bezier(.4,0,1,1));
     }
+
+    .rec-notice {
+      flex: 0 0 auto;
+      margin-top: 2px;
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--signal-think);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .rec-notice[hidden] { display: none; }
 
     .row {
       display: flex;
@@ -593,6 +608,8 @@
         </div>
       </div>
 
+      <div class="rec-notice" id="recNotice" hidden></div>
+
       <div class="reveal">
         <p class="result-text result" id="resultText"></p>
       </div>
@@ -634,6 +651,7 @@
     var errLabel = document.getElementById('errLabel');
     var resultEl = document.getElementById('resultText');
     var recordingModePill = document.getElementById('recordingModePill');
+    var recNoticeEl = document.getElementById('recNotice');
     var confirmLabel = document.getElementById('confirmLabel');
     var confirmJaBody = document.getElementById('confirmJaBody');
     var confirmEnBox = document.getElementById('confirmEnBox');
@@ -897,6 +915,18 @@
 
       if (normalized === 'recording') {
         recordingModePill.hidden = !(msg && msg.isTranslationMode);
+        var recNoticeText = (msg && typeof msg.recordingNotice === 'string') ? msg.recordingNotice.trim() : '';
+        if (recNoticeText.length > 0) {
+          recNoticeEl.textContent = recNoticeText;
+          recNoticeEl.title = recNoticeText;
+          recNoticeEl.hidden = false;
+          shell.classList.add('has-rec-notice');
+        } else {
+          recNoticeEl.textContent = '';
+          recNoticeEl.title = '';
+          recNoticeEl.hidden = true;
+          shell.classList.remove('has-rec-notice');
+        }
         maxSeconds = (msg && msg.maxSeconds) || 30;
         var elapsedMs = (msg && typeof msg.elapsedMs === 'number') ? msg.elapsedMs : 0;
         if (prevState !== 'recording') {
@@ -914,6 +944,10 @@
         startLoopIfNeeded();
       } else {
         recordingModePill.hidden = true;
+        recNoticeEl.textContent = '';
+        recNoticeEl.title = '';
+        recNoticeEl.hidden = true;
+        shell.classList.remove('has-rec-notice');
         stopLoop();
         if (normalized === 'transcribing') {
           wave.classList.add('collapsing');

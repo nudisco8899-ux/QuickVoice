@@ -1,3 +1,4 @@
+using QuickVoice.Core.Audio;
 using QuickVoice.Core.Models;
 using QuickVoice.Core.Services;
 using QuickVoice.Host.Services;
@@ -36,6 +37,19 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _numBudgetJpy = new() { Minimum = 0, Maximum = 5000, Increment = 100, Width = 100 };
     private readonly NumericUpDown _numIdleMinutes = new() { Minimum = 1, Maximum = 60, Increment = 1, Width = 100 };
 
+    private const string DefaultInputDeviceLabel = "Windows の既定（通信用マイクを優先）";
+
+    private sealed record InputDeviceOption(
+        string Id,
+        string DeviceName,
+        string DisplayText,
+        bool IsDisconnected)
+    {
+        public override string ToString() => DisplayText;
+    }
+
+    private readonly ComboBox _cmbInputDevice = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 295 };
+    private readonly Button _btnReloadDevices = new() { Text = "再読み込み", Width = 80 };
     private readonly TextBox _txtDictionary = new() { Multiline = true, Width = 380, Height = 56, ScrollBars = ScrollBars.Vertical };
     private readonly CheckBox _chkAutoPaste = new() { Text = "コピー後に元のウィンドウへ自動貼り付け (Ctrl+V)", AutoSize = true };
     private readonly NumericUpDown _numOpacityPercent = new() { Minimum = 60, Maximum = 100, Increment = 5, Width = 90 };
@@ -146,6 +160,13 @@ public sealed class SettingsForm : Form
         var tabGeneral = new TabPage("辞書・操作・プライバシー");
         var t3 = CreateFormTable();
         int r3 = 0;
+
+        var micPanel = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        _btnReloadDevices.Click += (_, _) => ReloadInputDevices();
+        micPanel.Controls.Add(_cmbInputDevice);
+        micPanel.Controls.Add(_btnReloadDevices);
+        AddRow(t3, ref r3, "入力デバイス（マイク）", micPanel);
+
         AddRow(t3, ref r3, "ユーザー辞書（用語ヒント）", _txtDictionary);
 
         var hkPanel = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
@@ -253,6 +274,7 @@ public sealed class SettingsForm : Form
         _numBudgetJpy.Value = (decimal)Math.Clamp(_settings.MonthlyBudgetJpy, 0, 5000);
         _numIdleMinutes.Value = Math.Clamp(_settings.WorkerIdleUnloadMinutes, 1, 60);
 
+        PopulateInputDevices(_settings.InputDeviceId, _settings.InputDeviceName);
         _txtDictionary.Text = _settings.UserDictionary;
         _chkAutoPaste.Checked = _settings.AutoPasteAfterCopy;
         _numOpacityPercent.Value = Math.Clamp(_settings.OverlayOpacityPercent, 60, 100);
@@ -330,6 +352,25 @@ public sealed class SettingsForm : Form
         candidate.MonthlyBudgetJpy = (double)_numBudgetJpy.Value;
         candidate.WorkerIdleUnloadMinutes = (int)_numIdleMinutes.Value;
 
+        if (_cmbInputDevice.SelectedItem is InputDeviceOption selectedMic)
+        {
+            if (string.IsNullOrEmpty(selectedMic.Id))
+            {
+                candidate.InputDeviceId = string.Empty;
+                candidate.InputDeviceName = string.Empty;
+            }
+            else if (selectedMic.IsDisconnected)
+            {
+                candidate.InputDeviceId = selectedMic.Id;
+                candidate.InputDeviceName = selectedMic.DeviceName;
+            }
+            else
+            {
+                candidate.InputDeviceId = selectedMic.Id;
+                candidate.InputDeviceName = selectedMic.DeviceName;
+            }
+        }
+
         candidate.UserDictionary = _txtDictionary.Text.Trim();
         candidate.AutoPasteAfterCopy = _chkAutoPaste.Checked;
         candidate.OverlayOpacityPercent = (int)_numOpacityPercent.Value;
@@ -372,6 +413,74 @@ public sealed class SettingsForm : Form
         CopySettings(candidate, _settings);
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    private void PopulateInputDevices(string? selectedId, string? selectedName)
+    {
+        string targetId = selectedId ?? string.Empty;
+        string targetName = selectedName ?? string.Empty;
+
+        _cmbInputDevice.BeginUpdate();
+        try
+        {
+            _cmbInputDevice.Items.Clear();
+
+            var defaultOption = new InputDeviceOption(
+                Id: string.Empty,
+                DeviceName: string.Empty,
+                DisplayText: DefaultInputDeviceLabel,
+                IsDisconnected: false);
+            _cmbInputDevice.Items.Add(defaultOption);
+
+            int selectedIndex = 0;
+            var activeDevices = AudioInputDevices.ListActive()
+                .OrderBy(d => d.FriendlyName, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            foreach (AudioInputDeviceInfo dev in activeDevices)
+            {
+                var opt = new InputDeviceOption(
+                    Id: dev.Id,
+                    DeviceName: dev.FriendlyName,
+                    DisplayText: dev.FriendlyName,
+                    IsDisconnected: false);
+                int idx = _cmbInputDevice.Items.Add(opt);
+                if (!string.IsNullOrEmpty(targetId)
+                    && string.Equals(dev.Id, targetId, StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedIndex = idx;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(targetId) && selectedIndex == 0)
+            {
+                string missingLabel = string.IsNullOrWhiteSpace(targetName) ? targetId : targetName;
+                var missingOption = new InputDeviceOption(
+                    Id: targetId,
+                    DeviceName: targetName,
+                    DisplayText: $"（未接続）{missingLabel}",
+                    IsDisconnected: true);
+                selectedIndex = _cmbInputDevice.Items.Add(missingOption);
+            }
+
+            _cmbInputDevice.SelectedIndex = selectedIndex;
+        }
+        finally
+        {
+            _cmbInputDevice.EndUpdate();
+        }
+    }
+
+    private void ReloadInputDevices()
+    {
+        if (_cmbInputDevice.SelectedItem is InputDeviceOption current)
+        {
+            PopulateInputDevices(current.Id, current.DeviceName);
+        }
+        else
+        {
+            PopulateInputDevices(_settings.InputDeviceId, _settings.InputDeviceName);
+        }
     }
 
     private static void CopySettings(AppSettings source, AppSettings target)

@@ -27,7 +27,8 @@ public sealed record UiStateSnapshot(
     string? TranslationNote,
     bool IsTranslationMode,
     bool AwaitingConfirmation,
-    IReadOnlyList<TextSegment>? SourceSegments
+    IReadOnlyList<TextSegment>? SourceSegments,
+    string? RecordingNotice = null
 );
 
 /// <summary>
@@ -61,6 +62,7 @@ public sealed class VoiceSessionController : IDisposable
     private CancellationTokenSource? _autoHideCts;
     private CancellationTokenSource? _confirmTimeoutCts;
     private string? _lastFailedCopyText;
+    private string? _recordingFallbackNotice;
     private IntPtr _capturedForegroundHwnd = IntPtr.Zero;
 
     public AppSettings Settings { get { lock (_sync) return _settings; } }
@@ -84,10 +86,16 @@ public sealed class VoiceSessionController : IDisposable
         _secretStore = secretStore;
         _budgetGuard = budgetGuard;
 
-        _recorder = new WasapiRecorder { MaxDurationSeconds = Math.Clamp(_settings.MaxRecordingSeconds, 1, 30) };
+        _recorder = new WasapiRecorder
+        {
+            MaxDurationSeconds = Math.Clamp(_settings.MaxRecordingSeconds, 1, 30),
+            InputDeviceId = _settings.InputDeviceId ?? string.Empty,
+            InputDeviceName = _settings.InputDeviceName ?? string.Empty
+        };
         _recorder.LevelChanged += lvl => AudioLevelChanged?.Invoke(lvl);
         _recorder.MaxDurationReached += () => _ = StopAndTranscribeAsync();
         _recorder.CaptureError += err => HandleCaptureError(err);
+        _recorder.DeviceFallback += name => HandleDeviceFallback(name);
 
         _workerManager = new WhisperWorkerManager(_settings.WhisperServerPath, _settings.WhisperModelPath)
         {
@@ -131,6 +139,8 @@ public sealed class VoiceSessionController : IDisposable
         }
 
         _recorder.MaxDurationSeconds = Math.Clamp(next.MaxRecordingSeconds, 1, 30);
+        _recorder.InputDeviceId = next.InputDeviceId ?? string.Empty;
+        _recorder.InputDeviceName = next.InputDeviceName ?? string.Empty;
         _guard.MinDurationSeconds = Math.Clamp(next.MinRecordingSeconds, 0.1, 2.0);
         _localProcessor.Enabled = next.EnableLocalPostProcess;
         _localProcessor.RemoveFillers = next.RemoveFillers;
@@ -215,7 +225,12 @@ public sealed class VoiceSessionController : IDisposable
                 StartRecording(foregroundHwnd);
                 break;
             case TapAction.UpgradeToTranslation:
-                EmitState("翻訳モードで録音中…", isError: false, shortRouteOverride: "翻訳");
+                string? transNotice;
+                lock (_sync) transNotice = _recordingFallbackNotice;
+                string transStatus = string.IsNullOrEmpty(transNotice)
+                    ? "翻訳モードで録音中…"
+                    : $"翻訳モードで録音中… / {transNotice}";
+                EmitState(transStatus, isError: false, shortRouteOverride: "翻訳");
                 break;
             case TapAction.StopRecording:
                 _ = StopAndTranscribeAsync();
@@ -242,6 +257,7 @@ public sealed class VoiceSessionController : IDisposable
             CancelConfirmTimeoutUnsafe();
             _capturedForegroundHwnd = foregroundHwnd;
             _lastFailedCopyText = null;
+            _recordingFallbackNotice = null;
             _sessionCts?.Cancel();
             _sessionCts?.Dispose();
             _sessionCts = new CancellationTokenSource();
@@ -258,14 +274,20 @@ public sealed class VoiceSessionController : IDisposable
             {
                 SoftFeedbackSound.PlaySoftStartChime();
             }
+            string? fallbackNotice;
+            lock (_sync) fallbackNotice = _recordingFallbackNotice;
+            string recordingStatus = string.IsNullOrEmpty(fallbackNotice)
+                ? $"録音中...（最大 {maxSeconds} 秒 / 再押下で認識）"
+                : $"録音中...（最大 {maxSeconds} 秒 / 再押下で認識） / {fallbackNotice}";
             ShowWindowRequested?.Invoke();
-            EmitState($"録音中...（最大 {maxSeconds} 秒 / 再押下で認識）", isError: false);
+            EmitState(recordingStatus, isError: false);
         }
         catch (Exception ex)
         {
             _gate.TryResetToIdle(started.SessionId, out _);
             lock (_sync)
             {
+                _recordingFallbackNotice = null;
                 _sessionCts?.Cancel();
                 _sessionCts?.Dispose();
                 _sessionCts = null;
@@ -286,6 +308,7 @@ public sealed class VoiceSessionController : IDisposable
         CancellationToken ct;
         lock (_sync)
         {
+            _recordingFallbackNotice = null;
             if (_sessionCts == null || _sessionCts.IsCancellationRequested)
                 return;
             ct = _sessionCts.Token;
@@ -812,6 +835,7 @@ public sealed class VoiceSessionController : IDisposable
         {
             CancelAutoHideUnsafe();
             CancelConfirmTimeoutUnsafe();
+            _recordingFallbackNotice = null;
             try { _sessionCts?.Cancel(); } catch { }
             _sessionCts?.Dispose();
             _sessionCts = null;
@@ -833,6 +857,16 @@ public sealed class VoiceSessionController : IDisposable
         {
             InvalidateCurrentSession($"マイク構成が変更されたため録音を中断しました ({reason})", killWorkerIfTranscribing: false);
             TrayNotificationRequested?.Invoke("QuickVoice マイク変更", reason, ToolTipIcon.Info);
+        }
+    }
+
+    private void HandleDeviceFallback(string deviceName)
+    {
+        string displayName = string.IsNullOrWhiteSpace(deviceName) ? "指定されたマイク" : deviceName;
+        string notice = $"「{displayName}」が見つからないため、既定のマイクで録音しています";
+        lock (_sync)
+        {
+            _recordingFallbackNotice = notice;
         }
     }
 
@@ -1052,7 +1086,12 @@ public sealed class VoiceSessionController : IDisposable
     {
         GateStateSnapshot gateSnap = _gate.CaptureSnapshot();
         AppSettings cfg;
-        lock (_sync) cfg = _settings;
+        string? recordingNotice;
+        lock (_sync)
+        {
+            cfg = _settings;
+            recordingNotice = gateSnap.State == AppState.Recording ? _recordingFallbackNotice : null;
+        }
 
         var usage = _budgetGuard.GetSnapshot();
         bool isLocal = cfg.LocalOnlyMode
@@ -1116,7 +1155,8 @@ public sealed class VoiceSessionController : IDisposable
             TranslationNote: pending?.TranslationNote,
             IsTranslationMode: isTranslation,
             AwaitingConfirmation: awaitingConfirmation,
-            SourceSegments: pending?.SourceSegments);
+            SourceSegments: pending?.SourceSegments,
+            RecordingNotice: recordingNotice);
     }
 
     public void EmitState(

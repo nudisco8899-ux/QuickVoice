@@ -663,6 +663,7 @@ public sealed class VoiceOverlayForm : Form
             isTranslationMode = snap?.IsTranslationMode ?? false,
             awaitingConfirmation = isConfirming,
             sourceSegments = segmentsPayload,
+            recordingNotice = snap?.State == AppState.Recording ? snap.RecordingNotice : null,
             fadeMs = FadeDurationMs,
             glassOpacity = GlassOpacity
         });

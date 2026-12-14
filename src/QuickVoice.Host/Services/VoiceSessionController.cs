@@ -95,7 +95,7 @@ public sealed class VoiceSessionController : IDisposable
         _recorder.LevelChanged += lvl => AudioLevelChanged?.Invoke(lvl);
         _recorder.MaxDurationReached += () => _ = StopAndTranscribeAsync();
         _recorder.CaptureError += err => HandleCaptureError(err);
-        _recorder.DeviceFallback += name => HandleDeviceFallback(name);
+        _recorder.DeviceFallback += (requestedName, actualName) => HandleDeviceFallback(requestedName, actualName);
 
         _workerManager = new WhisperWorkerManager(_settings.WhisperServerPath, _settings.WhisperModelPath)
         {
@@ -860,10 +860,9 @@ public sealed class VoiceSessionController : IDisposable
         }
     }
 
-    private void HandleDeviceFallback(string deviceName)
+    private void HandleDeviceFallback(string requestedDeviceName, string actualDeviceName)
     {
-        string displayName = string.IsNullOrWhiteSpace(deviceName) ? "指定されたマイク" : deviceName;
-        string notice = $"「{displayName}」が見つからないため、既定のマイクで録音しています";
+        string notice = AudioInputDevices.FormatFallbackNotice(requestedDeviceName, actualDeviceName);
         lock (_sync)
         {
             _recordingFallbackNotice = notice;

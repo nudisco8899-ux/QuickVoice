@@ -1331,4 +1331,24 @@ public sealed class CoreRequirementsTests
         cloned.InputDeviceId = string.Empty;
         Assert.Equal("{0.0.1.00000000}.{mic-1}", loaded.InputDeviceId);
     }
+
+    [Fact]
+    public void AudioInputDevices_FormatFallbackNotice_IncludesActualDeviceWhenAvailable()
+    {
+        Assert.Equal(
+            "「USB Headset Mic」が未接続のため「内蔵マイク」で録音中",
+            AudioInputDevices.FormatFallbackNotice("USB Headset Mic", "内蔵マイク"));
+
+        Assert.Equal(
+            "「USB Headset Mic」が未接続のため既定のマイクで録音中",
+            AudioInputDevices.FormatFallbackNotice("USB Headset Mic", ""));
+
+        Assert.Equal(
+            "「USB Headset Mic」が未接続のため既定のマイクで録音中",
+            AudioInputDevices.FormatFallbackNotice("USB Headset Mic", "   "));
+
+        Assert.Equal(
+            "「指定されたマイク」が未接続のため「内蔵マイク」で録音中",
+            AudioInputDevices.FormatFallbackNotice("", "内蔵マイク"));
+    }
 }

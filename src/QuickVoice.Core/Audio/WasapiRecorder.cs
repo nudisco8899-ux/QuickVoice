@@ -38,11 +38,12 @@ public sealed class WasapiRecorder : IDisposable
     public event Action<double>? LevelChanged;
     public event Action? MaxDurationReached;
     public event Action<string>? CaptureError;
-    public event Action<string>? DeviceFallback;
+    public event Action<string, string>? DeviceFallback;
 
     public void Start()
     {
-        string? fallbackNoticeName = null;
+        string? fallbackRequestedName = null;
+        string fallbackActualName = string.Empty;
 
         lock (_sync)
         {
@@ -104,7 +105,15 @@ public sealed class WasapiRecorder : IDisposable
 
                 if (fellBack)
                 {
-                    fallbackNoticeName = !string.IsNullOrWhiteSpace(preferredName) ? preferredName : preferredId;
+                    fallbackRequestedName = !string.IsNullOrWhiteSpace(preferredName) ? preferredName : preferredId;
+                    try
+                    {
+                        fallbackActualName = device.FriendlyName ?? string.Empty;
+                    }
+                    catch
+                    {
+                        fallbackActualName = string.Empty;
+                    }
                 }
 
                 int capMs = Math.Clamp(MaxDurationSeconds, 1, 30) * 1000;
@@ -142,9 +151,9 @@ public sealed class WasapiRecorder : IDisposable
             }
         }
 
-        if (fallbackNoticeName != null)
+        if (fallbackRequestedName != null)
         {
-            DeviceFallback?.Invoke(fallbackNoticeName);
+            DeviceFallback?.Invoke(fallbackRequestedName, fallbackActualName);
         }
     }
 

@@ -93,4 +93,16 @@ public static class AudioInputDevices
         // 4. どれにも当たらなければ既定を使い、フォールバックありとする
         return new AudioInputDeviceResolution(DeviceId: null, FellBackToDefault: true);
     }
+
+    /// <summary>
+    /// 指定マイク未接続で既定マイクへフォールバックした際の録音中通知文言を生成する。
+    /// </summary>
+    public static string FormatFallbackNotice(string? requestedDeviceName, string? actualDeviceName)
+    {
+        string missing = string.IsNullOrWhiteSpace(requestedDeviceName) ? "指定されたマイク" : requestedDeviceName.Trim();
+        string actual = actualDeviceName?.Trim() ?? string.Empty;
+        return !string.IsNullOrEmpty(actual)
+            ? $"「{missing}」が未接続のため「{actual}」で録音中"
+            : $"「{missing}」が未接続のため既定のマイクで録音中";
+    }
 }
